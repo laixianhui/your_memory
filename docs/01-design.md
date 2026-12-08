@@ -1,34 +1,57 @@
 # Steelhead 个人记忆框架：设计文档
 
-- 状态：Draft v0.2
-- 目标用户：单人、多设备、本地优先
+- 状态：Draft v0.3（单实例架构）
+- 目标用户：单人、多设备客户端、单个权威记忆服务
 - 对外形态：MCP Server
-- 核心数据形态：线性事件时间线 + 可重建索引
+- 核心数据形态：SQLite 中的追加式事件表 + 可重建物化视图
 
-## 1. 背景
+## 1. 背景与目标
 
-Steelhead 不是一个多租户记忆平台，也不是一个大型知识库。
+Steelhead 不是一个多租户记忆平台，也不是一个分布式数据库。
 
-它要解决的是一件事：
+它要解决的问题是：
 
 > 用一个足够小、长期可维护的框架，让一个 AI 在多台设备上持续地理解同一个人，并且知道事情发生的时间、变化的过程和当前有效的状态。
 
-这里的“懂我”不等于保存所有聊天记录，也不等于把所有内容塞进向量库。它更接近于：
+这里明确区分两个概念：
 
-- 记得稳定的人格、偏好和边界；
-- 记得重要事件及其时间；
-- 知道哪些事实已经变化；
-- 在合适的时候想起合适的事；
-- 能区分“我记得”“我推测”和“我不确定”；
-- 不会把工作项目中的细节误当成私人关系记忆。
+- **多设备使用**：需要。桌面、笔记本、手机都可以访问同一份记忆。
+- **多设备离线并发写入**：不需要。调用主流大模型本身通常需要联网，因此设备可以同时访问一台通过 Tailscale 暴露的单实例 Steelhead MCP Server。
+
+V1 采用单实例权威服务：
+
+```text
+客户端 → 单实例 MCP Server → SQLite
+```
+
+不采用 P2P 文件同步，不维护多主副本，不支持离线并发写入。
+
+### 1.1 为什么不做分布式同步
+
+个人场景的常态是：
+
+- 多台设备同时使用；
+- 每台设备通常在线；
+- 真正需要“多台设备在断网状态下同时写记忆”的概率极低；
+- 为这个边缘场景引入 HLC、设备注册、冲突分叉、跨设备 purge ack、leader 选举，成本远高于收益。
+
+V1 明确选择：
+
+- 单写者；
+- 服务端分配顺序；
+- SQLite 事务保证一致性；
+- 所有设备访问同一实例；
+- 不做离线写入队列。
+
+如果未来确实需要离线写入，再以独立版本设计，不污染 V1 的核心数据模型。
 
 ## 2. 设计原则
 
-### 2.1 一个框架，不是多个系统
+### 2.1 一个服务，一个事实来源
 
-只有一个 MCP Server、一个记忆协议、一套事件格式。
+Steelhead 只有一个权威 MCP Server 和一个权威 SQLite 数据库。
 
-聊天模式和工作模式是同一框架下的不同访问配置，不是两套独立产品。
+多设备是多个客户端，不是多个可写副本。
 
 ### 2.2 时间是主模型
 
@@ -38,10 +61,9 @@ Steelhead 不是一个多租户记忆平台，也不是一个大型知识库。
 - 查询；
 - 判断当前有效性；
 - 识别变化；
-- 组织叙事；
-- 处理多设备同步。
+- 组织叙事。
 
-线性时间是事实来源。向量只用于理解内容相似性，不替代时间顺序。
+线性时间由服务端分配的单调序号和时间字段共同维护。向量只用于内容相似性，不替代时间顺序。
 
 ### 2.3 记忆是证据，不是绝对真理
 
@@ -51,52 +73,51 @@ Steelhead 不是一个多租户记忆平台，也不是一个大型知识库。
 
 ### 2.4 作用域隔离
 
-一套框架内部按作用域管理记忆：
+一套服务内部按作用域管理记忆：
 
 | 作用域 | 内容 | 访问规则 |
 |---|---|---|
-| `core` | 稳定用户偏好、语言、时区、沟通习惯 | 聊天和工作可读 |
-| `chat` | 私人聊天、关系、情绪、个人事件 | 仅聊天模式可读写 |
-| `work` | 项目、技术决策、任务、代码相关记忆 | 仅工作模式可读写 |
+| `core` | 稳定用户偏好、人格、语言、时区、通用工作方式 | 聊天和工作可读；写入需用户确认 |
+| `chat` | 私人聊天、关系、情绪、个人事件 | 仅聊天 profile 可读写 |
+| `work` | 项目、技术决策、任务、代码相关记忆 | 仅工作 profile 可读写 |
 | `diary` | 脱敏后的开发日记投影 | 聊天只读，工作可写 |
 
-隔离必须由 MCP 工具白名单和查询约束实现，不能只依赖提示词。
+隔离由 MCP 工具白名单和查询约束实现，不能只依赖提示词。
 
-`scope` 与 `category` 的合法组合由 §4.1 的矩阵统一约束。`core` 只接受人格记忆和跨模式通用工作方法偏好；写入必须由用户确认，并在用户通过本地 CLI 批准（review）后才生效。
+### 2.5 追加事件，物化当前视图
 
-### 2.5 追加式记录，索引可重建
+`memory_events` 表记录追加式事件；`memory_items` 是根据事件生成的当前视图。
 
-原始记忆采用 append-only 事件日志保存。
-
-SQLite 只是本地索引，可以随时从事件日志重建。这样更适合：
-
-- 多设备同步；
-- 崩溃恢复；
-- 数据迁移；
-- 记忆审计；
-- 未来升级。
+服务端是唯一写者，因此不需要 HLC、设备 ID、device_seq 或跨设备冲突合并。物化视图可以随时从事件表重建。
 
 ### 2.6 小形态
 
-第一版不需要：
+V1 不需要：
 
 - 独立向量数据库；
 - 消息队列；
 - 微服务；
 - 多用户权限系统；
-- 复杂知识图谱；
-- 自建云服务。
+- P2P 同步；
+- 多主复制；
+- 复杂知识图谱。
 
-一个本地进程、一份事件目录、一个 SQLite 索引即可运行。
+一个本地进程、一个 SQLite 数据库和一份备份即可运行。
 
 ## 3. 系统概念
 
 ```text
-聊天客户端 ─┐
-            ├──> Steelhead MCP Server ──> 本地 SQLite 索引
-工作客户端 ─┘             │
-                          ├──> events/ 追加式事件日志（事实来源）
-                          └──> profile.md 用户画像快照（可重建）
+桌面 / 笔记本 / 手机
+        │
+        │ MCP over Tailscale HTTPS / 本地 stdio
+        ▼
+单实例 Steelhead MCP Server
+        │
+        ├── memory_events      追加式事件
+        ├── memory_items       当前记忆视图
+        ├── memory_fts         中文关键词索引
+        ├── memory_derivations 派生来源关系
+        └── sessions           临时会话状态
 ```
 
 ### 3.1 MCP Server
@@ -109,62 +130,68 @@ MCP Server 是唯一记忆入口。
 - 解析时间和作用域；
 - 校验数据；
 - 追加事件；
-- 更新本地索引；
-- 提供时间线、关键词、叙事和当前事实查询（V1 不含向量语义检索）；
+- 更新物化视图；
+- 提供时间线、关键词、叙事和当前事实查询；
 - 在新会话首次读取时按 category 组装上下文；
 - 先加载人格记忆，再加载其他类别；
 - 按客户端权限限制可访问的 scope。
 
-### 3.2 事件日志
+本地设备可以直接使用 stdio；远程设备通过 Tailscale 访问 HTTP MCP endpoint。
 
-事件日志是唯一事实来源。
+### 3.2 事件表
+
+`memory_events` 是事实来源。
 
 每次写入都是一条不可变事件，例如：
 
-- 新建一条记忆；
-- 修改一条记忆；
-- 忘记一条记忆；
-- 生成一次反思；
-- 发布一条开发日记。
+- 新建记忆；
+- 修改记忆；
+- 梗概化；
+- 恢复；
+- 归档；
+- 忘记；
+- 反思或会话摘要；
+- 发布开发日记。
 
-更新不是覆盖旧内容，而是写入一条新事件，并指向被替代的旧记忆。
+服务端为每条事件分配单调递增的 `seq`。同一事务内更新 `memory_items`，保证事件与当前视图一致。
 
-### 3.3 SQLite 索引
+### 3.3 SQLite
 
 SQLite 保存：
 
-- 当前记忆视图；
-- 全文检索索引；
-- 事件应用游标；
-- 冲突和同步状态。
+- `memory_events` 事件；
+- `memory_items` 当前记忆视图；
+- `memory_fts` 全文索引；
+- `memory_derivations` 派生关系；
+- 会话和任务状态；
+- 数据库版本和配置元数据。
 
-索引可以删除后重建。它不参与跨设备同步。
+SQLite 使用 WAL 模式；单进程内通过事务串行化写入。备份使用 SQLite 在线备份接口，不直接复制运行中的数据库文件。
 
 ### 3.4 用户画像快照
 
-`profile.md` 是从 `core` scope 生成的人类可读快照，用来快速了解“这个人是谁”。它包含一个压缩后的 `personality_card`，是新会话必须先加载的人格记忆视图。
+`profile.md` 是从 `core` scope 生成的人类可读快照，用来快速了解“这个人是谁”。
 
-人格卡本身是一条 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段保存，并通过 `derived_from` 指向人格证据。
+它包含一个压缩后的 `personality_card`，按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段。
 
-`profile.md` 和人格卡都是派生产物，不是新的写入入口。用户修改画像时，应生成新的 `core` 记忆事件；人格卡由 chat profile 的维护任务重新生成，以新版本的形式更新，并且和其他 `core` 写入一样需要用户批准。
+`profile.md` 和人格卡都是派生产物，不是新的写入入口。用户修改画像时，应生成新的 `core` 记忆事件；人格卡由维护任务重新生成。
+
 ## 4. 记忆分类
 
-记忆不能只按“事实 / 事件”来分。Steelhead 使用三个正交维度：
+记忆使用三个正交维度：
 
 - `scope`：访问边界，决定谁能读写；
-- `category`：记忆的性质，决定何时加载；
-- `kind`：记忆的结构，决定如何存储和展示。
-
-`scope` 与 `category` 不能混为一谈。例如，一段专家记忆可以属于 `work` scope，也可以属于 `chat` scope；一段情景记忆可以属于 `chat` scope，也可以属于 `work` scope。
+- `category`：记忆性质，决定何时加载；
+- `kind`：记忆结构，决定如何存储和展示。
 
 ### 4.1 分类总览
 
 | category | 内容 | 默认加载策略 |
 |---|---|---|
-| `personality` | 用户长期人格、价值观、沟通偏好、边界；AI 的稳定人格与表达方式 | **新会话必须最先加载** |
+| `personality` | 用户长期人格、价值观、沟通偏好、边界；AI 稳定人格 | 新会话必须最先加载 |
 | `relationship` | 关系状态、信任、共同经历、仪式感、敏感话题 | 默认加载摘要 |
-| `episodic` | 发生过的具体事件、经历、对话片段 | 默认加载最近时间线，旧事件按需 |
-| `skill` | 如何做某类事情、流程、工具使用、用户偏好的工作方法 | 任务触发后加载 |
+| `episodic` | 发生过的具体事件、经历、对话片段 | 默认最近时间线，旧事件按需 |
+| `skill` | 如何完成某类任务、流程、工具使用、工作方法 | 任务触发后加载 |
 | `expert` | 领域知识、技术事实、专业判断、参考资料 | 主题触发后加载 |
 | `project` | 项目状态、决策、任务、代码相关记忆 | 项目触发后加载 |
 
@@ -179,11 +206,11 @@ SQLite 保存：
 | `expert` |  | ✓ | ✓ |  |
 | `project` |  |  | ✓ | ✓（仅 `kind=diary`） |
 
-非法组合必须被服务端拒绝，不能静默改写 scope。
+非法组合必须由服务端拒绝，不能静默改写 scope。
 
 ### 4.2 人格记忆
 
-人格记忆回答的是：
+人格记忆回答：
 
 > “这个人是谁，这个 AI 应该以什么方式与他相处？”
 
@@ -198,24 +225,22 @@ SQLite 保存：
 
 规则：
 
-- **服务端保证任何一次记忆返回之前，本会话已加载人格记忆；**
+- 服务端保证任何一次记忆返回之前，本会话已加载人格记忆；
 - 人格记忆完成后，才加载关系、时间线和其他记忆；
-- 人格记忆必须是经过整理的小型卡片，不直接堆原始对话；
+- 人格记忆是经过整理的小型卡片，不直接堆原始对话；
 - 人格记忆默认放入 `core` scope；
 - 人格记忆默认 `pinned=1`；
 - 人格记忆变化要慢，只接受反复证据或用户明确确认；
 - 人格记忆必须可编辑、可版本化、可回滚；
 - 人格记忆不参与普通自然遗忘，不会被自动归档或梗概化；
-- 人格记忆有硬上限，建议不超过 600 tokens；超出时压缩成结构化人格卡，而不是无限增长。
-- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务；
-- 人格证据和人格卡都只在用户批准后进入启动包；未批准的新版本不替换已批准的旧版本，被拒绝的新版本会被删除，旧版本继续有效。
+- 人格卡建议不超过 600 tokens；超出时压缩成结构化人格卡；
+- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务。
 
-人格卡按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段，启动包只加载人格卡，不加载全部证据。
-人格记忆不是“所有关于用户的事实”，也不是每次会话的临时情绪。它是稳定的底层画像。
+人格卡本身是一条 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，按段落保存，并通过 `derived_from` 指向人格证据。启动包优先加载人格卡，不加载全部证据。
 
 ### 4.3 技能记忆
 
-技能记忆回答的是：
+技能记忆回答：
 
 > “遇到这类任务时，应该怎么做？”
 
@@ -227,8 +252,6 @@ SQLite 保存：
 - 工具使用方法；
 - 某类任务的触发条件、前置条件和成功标准。
 
-技能记忆可以是程序性知识，不一定依赖具体项目。
-
 加载规则：
 
 - 不在新会话默认加载；
@@ -238,7 +261,7 @@ SQLite 保存：
 
 ### 4.4 专家记忆
 
-专家记忆回答的是：
+专家记忆回答：
 
 > “关于这个领域，已知什么？”
 
@@ -256,11 +279,11 @@ SQLite 保存：
 - 不在新会话默认加载；
 - 根据当前话题、项目或领域触发；
 - 优先加载摘要和结论，必要时再展开来源；
-- 专家记忆不等于项目记忆：专家记忆可以跨项目复用，项目记忆绑定具体项目。
+- 专家记忆可以跨项目复用，项目记忆绑定具体项目。
 
 ### 4.5 关系记忆
 
-关系记忆回答的是：
+关系记忆回答：
 
 > “我们之间经历过什么，现在处于什么关系状态？”
 
@@ -273,11 +296,11 @@ SQLite 保存：
 - 敏感话题和边界；
 - 尚未解决的约定。
 
-关系记忆默认加载一个小型摘要，细节按需加载。它不应吞掉人格记忆的预算。
+关系记忆默认加载小型摘要，细节按需加载。它不应吞掉人格记忆的预算。
 
 ### 4.6 情景记忆
 
-情景记忆回答的是：
+情景记忆回答：
 
 > “什么时候发生过什么？”
 
@@ -293,7 +316,7 @@ SQLite 保存：
 
 ### 4.7 项目记忆
 
-项目记忆回答的是：
+项目记忆回答：
 
 > “这个项目现在是什么状态？”
 
@@ -310,17 +333,15 @@ SQLite 保存：
 
 ### 4.8 结构类型
 
-`kind` 描述记忆的结构，不等同于 category：
+`kind` 描述记忆结构：
 
 - `fact`：事实；
 - `preference`：偏好；
 - `event`：事件；
 - `commitment`：承诺和未完成事项；
-- `reflection`：反思和摘要；
+- `reflection`：反思、摘要或人格卡；
 - `state`：短期状态；
 - `diary`：开发日记。
-
-事实类记忆使用受控词表生成 `canonical_key`，例如 `preference.communication.*`、`fact.location.*`。同 scope 同键的第二次 create 必须返回 `DUPLICATE_KEY`，不能自动替代。
 
 同一条记忆可以同时具有 category 和 kind。例如：
 
@@ -330,12 +351,7 @@ kind = preference
 text = 用户希望代码审查先给结论，再列问题
 ```
 
-```text
-category = episodic
-kind = event
-occurred_at = 2026-12-07
-text = 用户提到最近项目压力很大
-```
+事实类记忆使用受控词表生成 `canonical_key`，例如 `preference.communication.*`、`fact.location.*`。同 scope 同键的第二次 create 必须返回 `DUPLICATE_KEY`，不能自动替代。
 
 ### 4.9 首次加载顺序与 profile 配方
 
@@ -353,7 +369,6 @@ text = 用户提到最近项目压力很大
 | 6 | 触发的 skill / expert | 触发的 skill / expert | 400 |
 | 7 | 明确提到项目时的 diary | 明确提到的项目详情 | 400 |
 
-- 会话摘要的 `derived_from` 由服务端自动填写为本会话创建和召回过的记忆，可以为空，但必须带 `conversation_id`；
 - 会话摘要：`category=episodic`、`kind=reflection`、`tags` 含 `session_summary`，写入当前 profile 的私有 scope。
 - 开放事项：`category=episodic`、`kind=commitment`，scope 同上。
 - 人格卡按段落存储，work profile 只加载 `communication` 和 `work_style` 等与工作相关的段落。
@@ -378,7 +393,7 @@ text = 用户提到最近项目压力很大
 规则：
 
 - 分项预算是每层上限，各层上限之和可以超过总预算；按层号顺序装填，达到总预算后跳过后续层，计入 `omitted_count`；
-- personality 预算先扣除，不能被其他类别挤占，也不会因总预算不足被跳过；
+- personality 预算先扣除，不能被其他类别挤占；
 - skill 和 expert 只有在第一条消息包含明确任务或主题时才加载；
 - project 和 diary 只有在用户明确提到项目时才加载；
 - 默认不加载 `superseded`、`archived`、`stale`、`deleted`、`purged`，也不加载未批准的 `core` 记忆；
@@ -414,8 +429,6 @@ text = 用户提到最近项目压力很大
 
 写入时尽量把相对时间转成绝对时间，同时保留原话。
 
-例如：
-
 ```text
 用户原话：昨天晚上我开始学 Rust
 记录时间：2026-12-08 10:00 +08:00
@@ -430,17 +443,17 @@ time_phrase：昨天晚上
 
 推荐方案：
 
-- **线性时间负责事实、顺序、有效期和同步合并；**
-- **向量只负责内容相似度；**
-- **时间不直接编码进向量。**
+- 线性时间负责事实、顺序、有效期；
+- 向量只负责内容相似度；
+- 时间不直接编码进向量。
 
 原因：
 
-1. 向量不能可靠表达日历、间隔和先后顺序。
-2. 时间查询需要精确过滤，向量无法保证结果。
-3. 事实更新需要版本关系，向量无法表达“旧版本失效”。
-4. 多设备同步需要确定性顺序，向量无法解决冲突。
-5. 个人数据量小，显式时间字段更简单、更可检查。
+1. 向量不能可靠表达日历、间隔和先后顺序；
+2. 时间查询需要精确过滤；
+3. 事实更新需要版本关系；
+4. 单实例顺序由 SQLite `seq` 保证；
+5. 个人数据量小，显式时间字段更简单、更可检查；
 6. 拟人叙事依赖事件顺序和变化过程，而不是相似片段的无序集合。
 
 “向量理解时间”可以保留为辅助能力，例如把“人生阶段”“季节”“时间桶”作为标签，但不能作为时间的主表示。
@@ -467,9 +480,8 @@ time_phrase：昨天晚上
 
 - `valid_to_ms IS NULL OR valid_to_ms > now_ms`；
 - `status = active`；
-- `is_preferred = 1`；
 - `pending_review = 0`；
-- 同一 `canonical_key` 或 `version_root_id` 只让 `is_preferred` 版本进入默认上下文；
+- 同一 `canonical_key` 或 `version_root_id` 只让最新版本进入默认上下文；
 - 旧版本可以用于历史查询，但不能参与“我现在是什么样”的回答。
 
 适合：
@@ -524,9 +536,9 @@ score =
     -> 判断是否值得记忆
     -> 提取结构化记忆
     -> 归一化时间
-    -> 去重和冲突检查
+    -> 去重和校验
     -> 追加事件
-    -> 更新本地索引
+    -> 更新物化视图
     -> 检索和回忆
     -> 会话总结
     -> 周期性整合
@@ -554,7 +566,7 @@ score =
 - 敏感信息，除非用户明确要求；
 - 开发日记中的项目细节，除非用户在聊天中主动确认。
 
-### 7.2 整合
+### 7.2 整合与维护
 
 整合任务可以每日或每周运行一次，负责：
 
@@ -564,18 +576,16 @@ score =
 - 将低强度细节压缩为摘要或梗概；
 - 更新用户画像快照和人格卡；
 - 生成反思；
-- 检测相互矛盾和并发分叉。
+- 检测相互矛盾的记忆。
 
 约束：
 
-- 自动整合只在一台 `leader_device` 上运行；非 leader 只能手动触发；
 - 所有生成内容由客户端模型产出，服务端只校验后写事件，不内置 LLM 调用；
 - 梗概化、合并、反思和人格卡压缩通过 `maintenance` 模式工具完成，普通会话不暴露；
 - 会话结束时写一条 `memory.reinforce`，记录本会话实际使用的记忆 ID；
-- 维护任务的派生产物（梗概、反思、合并、人格卡）必须写非空的 `derived_from`，无法追踪来源的内容拒绝写入；会话摘要的 `derived_from` 由服务端自动填写，可以为空；
-- 跨多条链的影响（同键并发冲突、派生记忆失效、召回统计、review 结果）由独立的第二阶段计算统一得出，保证增量合并与全量重建一致；
-- `memory.archive`、`memory.gistify` 使用 `idempotency_key = sha256(event_type + target_id + as_of_date)`，重复事件只取 HLC 最小的一条；
-- 整合只能生成新事件，不能修改原始事件；purge 是唯一例外，由原写入设备（设备已退役时由 leader 代为）把 payload 改写为脱敏存根，存根保留目标 ID 等结构字段。
+- 维护任务的派生产物必须写非空 `derived_from`，无法追踪来源的内容拒绝写入；
+- 单实例下不需要 leader 选举；服务端维护一个维护任务队列即可；
+- 整合只能生成新事件，不能修改原始事件；purge 是唯一例外，由服务端把 payload 改写为脱敏存根。
 
 ### 7.3 版本链
 
@@ -590,18 +600,14 @@ score =
 
 规则：
 
-- 旧版本保留在事件日志和时间线中；
+- 旧版本保留在事件表和当前视图中；
 - 默认检索只使用 `active` 版本；
 - 旧版本只用于历史、变化和纠错查询；
 - `memory.update` 用 `target_id` 指向旧版本，应用后派生 `supersedes_id`；
 - 同一事实链使用 `version_root_id` 聚合；
 - 事实变化同时写入 `valid_from` / `valid_to`；
-- 同一链内对同一 `target_id` 的多个 update 形成分叉；
-- 分叉头都是 `active`，用 `conflict=1` 标记，HLC 最大者为 `is_preferred=1`；
-- 离线设备各自 create 同 scope 同 `canonical_key` 的记忆时，两条链属于同一冲突组，同样按 `conflict` / `is_preferred` 处理；
-- `memory.resolve` 可以一次替代多个分叉头或同键冲突的链头，`target_ids` 是数组；被合并的版本永久保持 `superseded`，不会因合并版本后来被删除而恢复；
-- `scope=core` 的新版本只有在用户批准后才替代旧版本；
-- 链内状态由“按 HLC 排序后折叠”的纯函数派生，增量应用和全量重建必须得到同一结果。
+- 单实例写入由 SQLite 事务串行化；更新可携带 `expected_version`，版本不匹配返回 `STALE_WRITE`；
+- 不需要 `conflict`、`is_preferred` 或跨设备分叉合并。
 
 更新不是遗忘。旧版本仍然可以回答“我以前是什么样”，但不会污染“我现在是谁”。
 
@@ -622,14 +628,11 @@ score =
 
 梗概化后：
 
-- 梗概化以整条版本链为单位，链内所有版本一起降级，避免通过历史版本取回细节；
-- 派生自该链的反思和摘要变为 `stale`，重新生成，避免派生内容保留细节；
-- 归档只作用于已梗概化的记忆；
 - FTS 只索引 `gist_text`，不再索引原文；
 - 所有 MCP 工具对 `fidelity != full` 的记忆只返回 `gist_text`；
 - `include_archived` 和历史查询都不能取回原文；
 - 原文只保留为用户审计数据，只能通过本地 CLI `steelhead show --raw <id>` 查看，不经过模型；
-- 用户执行 `steelhead restore <id>` 时写入 `memory.restore`，把 `fidelity` 恢复为 `full`。restore 只存在于本地 CLI，不是 MCP 工具；这是用户主动提醒模型，不是模型自己想起来。
+- 用户执行 `steelhead restore <id>` 时写入 `memory.restore`，把 `fidelity` 恢复为 `full`。这是用户主动提醒模型，不是模型自己想起来。
 
 模型能访问的只有摘要或梗概；原文作为用户审计数据保留，模型无法取回。
 
@@ -637,33 +640,24 @@ score =
 
 当用户说“忘掉这件事”“删除这条记忆”时，执行真正删除。
 
-- 默认作用于整条版本链：`granularity=chain`；如果这条链通过 `memory.resolve` 合并过其他链，被合并的链一起删除；
+- 默认作用于整条版本链：`granularity=chain`；
 - 需要只删除某个错误版本时，显式使用 `granularity=version`；
 - 所有 `derived_from` 含被删来源的派生记忆标记为 `stale`，从默认召回中排除并进入重新生成队列；
 - 来源全部被删且无法重新生成的派生记忆一并 `deleted`；
 - `profile.md` 和人格卡立即触发重新生成；
-- 写入 tombstone，并在受管副本中移除全文和向量索引；
-- 清理正文需要每台注册设备确认。
+- 写入 tombstone，并从全文索引和向量索引中移除。
 
-物理清理流程：
+物理清理由服务器本地 CLI 执行：
 
 ```text
-用户执行 steelhead purge <forget_event_id>，显式确认不可逆
-  -> 本机写 memory.purge_request
-  -> 每台活跃设备把本机写过的受影响事件正文替换为脱敏存根
-  -> 已退役设备写过的事件由 leader 代为替换
-  -> 清除本机 index、quarantine、logs、backups 中的对应正文
-  -> 每台设备写 memory.purge_ack（代写时注明 proxy）
-  -> purge 涉及的每台设备都有 ack 后，状态变为 purged
+steelhead purge <forget_event_id>
+  -> 单机事务内清理 memory_events 中的正文
+  -> 清理 FTS、向量索引和派生关系
+  -> 写 purge 审计事件
+  -> 提示用户清理外部备份
 ```
 
-Steelhead 只保证在受管副本中清除正文。以下位置不受控制，必须由用户自行处理：
-
-- Git 历史需要 `git filter-repo` 改写并强推；
-- Syncthing File Versioning 的 `.stversions/` 需要清理；
-- 用户自行制作的离线备份。
-
-这是隐私和信任问题，不能只做提示词层面的“假装忘记”。
+Steelhead 只保证在自己的数据目录和数据库备份中按要求清理。外部 Git、云盘或用户自制备份需要用户自行处理。
 
 #### 7.4.3 假遗忘
 
@@ -701,16 +695,16 @@ Steelhead 只保证在受管副本中清除正文。以下位置不受控制，�
 核心工具：
 
 ```text
-memory_session_start(first_message?, budget_tokens?)
+memory_session_start(profile, first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
                 tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
 memory_recall(session_id, query, scope?, category?, time_range?, mode?, include_archived?, limit?)
 memory_timeline(session_id, from?, to?, scope?, category?, limit?)
 memory_history(session_id, id)
-memory_update(session_id, id, patch)
-memory_resolve(session_id, target_ids, text, source)
+memory_update(session_id, id, expected_version?, patch)
 memory_forget(session_id, id, granularity?, reason?)
+memory_restore(session_id, id)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
 diary_read(session_id, query?, project?, from?, to?, limit?)
@@ -730,9 +724,9 @@ maintenance_submit(session_id, task_id, result)
 - `mode=semantic` 在未启用向量时返回 `MODE_UNAVAILABLE`，V1 使用 `keyword`；
 - `fidelity != full` 的记忆在所有 MCP 路径上只返回 `gist_text`；
 - `memory_forget` 默认删除整条版本链，并级联标记派生记忆；
-- restore、purge、review 只通过本地 CLI 执行，不暴露给模型；
-- 写 `core` 必须带 `user_confirmed=true`，并在用户执行 `steelhead review` 批准后才生效，不会因时间到期自动生效；
-- 每个 MCP 客户端配置一个 profile，profile 只由进程启动参数决定，工具参数中没有 profile；
+- `memory_purge` 只通过本地 CLI 执行，不暴露给模型；
+- 写 `core` 必须带 `user_confirmed=true`，并经过 review 延迟；
+- 每个 MCP 客户端配置一个 profile；
 - chat profile 只能访问 `core`、`chat` 和只读 `diary`；
 - work profile 只能访问 `core`、`work` 和可写 `diary`；
 - maintenance 工具只在 `--maintenance` 模式暴露，且按 profile 隔离。
@@ -791,38 +785,46 @@ work diary
 
 聊天读取日记后，不能自动生成私人记忆。只有在聊天中继续讨论并由用户确认后，才允许写入 `chat` scope。
 
-## 10. 多设备同步概念
+## 10. 多设备访问、部署与备份
 
-不直接同步 SQLite 文件。
+### 10.1 单实例部署
 
-推荐模型：
+推荐部署方式：
+
+1. 家里主机、NAS 或廉价 VPS；
+2. Steelhead MCP Server 只绑定 `127.0.0.1` 或 Tailscale 地址；
+3. 远程客户端通过 Tailscale 访问；
+4. 使用 bearer token 或 Tailscale ACL 认证；
+5. 不向公网开放端口。
+
+客户端连接方式：
 
 ```text
-events/
-  windows-desktop/
-    2026-12.jsonl
-  macbook/
-    2026-12.jsonl
-  linux/
-    2026-12.jsonl
+本机客户端   -> stdio 或 127.0.0.1 HTTP
+远程客户端   -> Tailscale HTTPS / MCP endpoint
 ```
 
-每个设备只写自己的目录和月份文件，整个 `events/` 目录通过 Syncthing、Git 或其他文件同步工具同步。
+### 10.2 同步与非目标
 
-合并原则：
+V1 明确不做：
 
-1. 每条事件有唯一 ID；
-2. 每条事件有设备 ID 和本地序号；
-3. 每条事件有可排序的逻辑时钟；
-4. 更新通过新事件替代旧事件；
-5. 删除通过 tombstone 事件表达；
-6. 每台设备在本地重建 SQLite 索引；
-7. 状态派生分两阶段：链内按 HLC 局部重放，跨链影响统一重新计算；增量结果必须等于按 HLC 全量重建；
-8. 新设备写 `device.register`，停用设备写 `device.retire`；停用前先处理完待执行的 purge；
-9. `device_seq` 取本设备所有月份文件中的最大值，不单独持久化；
-10. 恢复设备身份默认生成新 `device_id`，只有显式复用且确认旧设备停用时才复用原 ID。
+- Syncthing 多设备事件文件同步；
+- Git 作为运行时同步机制；
+- HLC；
+- `device_id` / `device_seq`；
+- 多主冲突合并；
+- 离线写入队列；
+- 跨设备 purge ack。
 
-物理清理由每台设备清除自己写过的正文并写 `memory.purge_ack`；已退役设备的文件由 leader 代为清除。Steelhead 不自动改写 Git 历史、Syncthing 历史版本或用户自行制作的备份。
+服务器不可达时，MCP 工具返回 `SERVER_UNAVAILABLE`。聊天可以继续，只是暂时无法读写共享记忆。
+
+### 10.3 备份
+
+- 使用 SQLite 在线备份接口；
+- 每日快照；
+- 备份文件加密；
+- 定期验证恢复；
+- 可以导出 `memory_events` 为 JSONL 作为可读归档，但导出文件不参与运行时同步。
 
 ## 11. 用户可见体验
 
@@ -854,7 +856,11 @@ events/
 - 自动把所有聊天写入长期记忆；
 - 让模型自由访问本地文件系统；
 - 用向量代替时间线；
-- 让聊天模式读取工作代码库。
+- 让聊天模式读取工作代码库；
+- 多设备离线并发写入；
+- P2P 分布式数据库；
+- leader 选举；
+- 跨设备 purge 确认。
 
 ## 13. 成功标准
 
@@ -863,30 +869,26 @@ events/
 1. 能记住少量但真正重要的个人信息。
 2. 能按时间回答“最近发生了什么”。
 3. 能区分当前有效和已经变化的事实。
-4. 多台设备离线写入后可以合并。
+4. 多台设备通过 Tailscale 访问同一实例。
 5. 聊天模式无法读取工作记忆库。
 6. 聊天只能读取开发日记投影。
 7. 删除操作能从检索结果中生效。
 8. 所有记忆都能追溯来源。
-9. 删除 SQLite 索引后可以从事件日志重建。
+9. `memory_items` 可以从 `memory_events` 重建。
 10. 事实更新保留版本链，默认只让新版本生效。
 11. 自然遗忘通过摘要化和梗概化降低召回，而不是随机删除。
 12. 明确遗忘执行真删除，不用假遗忘欺骗用户。
 13. 系统可以在一台普通电脑上以单进程运行。
-14. 任何一次记忆返回之前，本会话已加载人格记忆。
+14. 每次新会话首次读取记忆时，人格记忆先于其他类别加载。
 15. 技能记忆和专家记忆只在对应任务或主题出现时加载。
 16. 新会话启动包不超过配置的 token 预算，并返回已加载和省略数量。
 17. 非法 scope × category 组合被拒绝，且不产生事件。
 18. forget 默认作用于整条版本链，并级联处理派生记忆。
 19. 梗概化后 MCP 无法返回原文，用户可通过本地 CLI 审计和 restore。
-20. 增量合并与全量重建得到一致的记忆状态。
-21. 时间排序使用 UTC 毫秒列，低精度时间按区间重叠查询。
-22. 中文 FTS 使用服务端构造的安全查询，不直接接受原始 MATCH 表达式。
-23. 未调用 session_start 时，首次 recall 自动返回含人格层的 session_bootstrap。
-24. work 写 core 受组合和确认限制；所有 core 写入（含人格卡）只在用户批准后生效，未批准或被拒绝的新版本不影响已批准的旧版本。
-25. V1 不启用向量时 semantic 返回 MODE_UNAVAILABLE。
-26. 脱敏规则能命中真实密钥值，且不误伤普通“token 预算”文本。
-27. 梗概化后，`memory_history` 和派生记忆也无法返回原文细节。
-28. purge 后重建索引无 pending；已退役设备写过的正文也能被清除。
-29. 目标尚未到达的事件持久化保存，进程重启后不丢失，目标到达后自动生效。
-30. 同机 chat 和 work 进程并发写入时 `device_seq` 不重复，也不被误判为多机复用 device_id。
+20. 时间排序使用 UTC 毫秒列，低精度时间按区间重叠查询。
+21. 中文 FTS 使用服务端构造的安全查询，不直接接受原始 MATCH 表达式。
+22. 未调用 session_start 时，首次 recall 自动返回含人格层的 session_bootstrap。
+23. work 写 core 受组合、确认和 review 延迟限制。
+24. V1 不启用向量时 semantic 返回 MODE_UNAVAILABLE。
+25. 脱敏规则能命中真实密钥值，且不误伤普通“token 预算”文本。
+26. 服务器不可达时，客户端能明确提示记忆服务不可用，而不是静默写入本地副本。
