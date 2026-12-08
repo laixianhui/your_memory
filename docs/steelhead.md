@@ -80,7 +80,7 @@ sequenceDiagram
 
     opt 写入 scope=core
         Note over DB: 新版本 pending_review=1<br/>旧批准版本继续有效
-        CLI->>DB: steelhead review approve/reject
+        CLI->>DB: steelhead review -> memory.review approve/reject
         DB-->>CLI: 更新 review 结果
     end
 
@@ -116,7 +116,7 @@ flowchart TD
 
 - 每层预算都是上限，总预算达到后跳过后续层。
 - personality 先扣除预算，不会被其他类别挤占。
-- `superseded`、`archived`、`stale`、`deleted`、`purged` 不进入默认启动包。
+- `pending`、`rejected`、`superseded`、`archived`、`stale`、`deleted`、`purged` 不进入默认启动包。
 - 未批准的 `core` 记忆不进入启动包。
 
 ## 4. 单实例事件应用与状态机
@@ -136,13 +136,18 @@ flowchart TD
 
     Apply --> State["状态机"]
     State --> Active["active"]
+    State --> Pending["pending"]
+    State --> Rejected["rejected"]
     State --> Superseded["superseded"]
     State --> Archived["archived"]
     State --> Stale["stale"]
     State --> Deleted["deleted"]
     State --> Purged["purged"]
 
-    Active -->|"memory.update"| Superseded
+    Active -->|"core update"| Pending
+    Pending -->|"memory.review approve"| Active
+    Pending -->|"memory.review reject"| Rejected
+    Active -->|"non-core update"| Superseded
     Active -->|"memory.archive"| Archived
     Active -->|"memory.forget"| Deleted
     Deleted -->|"steelhead purge"| Purged
@@ -204,7 +209,9 @@ erDiagram
         INTEGER seq PK "自增顺序"
         TEXT event_id "UUIDv7"
         TEXT recorded_at "UTC 时间"
-        TEXT event_type "create/update/gistify/..."
+        TEXT event_type "create/update/review/..."
+        TEXT session_id "可选会话关联"
+        TEXT target_id "可选目标记忆"
         TEXT scope "core/chat/work/diary"
         TEXT category "personality/skill/expert/..."
         TEXT kind "fact/event/preference/..."
@@ -238,6 +245,7 @@ erDiagram
     memory_derivations {
         TEXT derived_id "派生产物"
         TEXT source_id "来源记忆"
+        TEXT source_fidelity "来源分辨率"
     }
 
     sessions {

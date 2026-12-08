@@ -143,7 +143,8 @@ $STEELHEAD_HOME/
 | 事件类型 | 作用 |
 |---|---|
 | `memory.create` | 新建一条记忆 |
-| `memory.update` | 新建替代版本，标记旧版本失效 |
+| `memory.update` | 新建替代版本；core 变更进入待审批状态 |
+| `memory.review` | 用户批准或拒绝待审批的 core 变更 |
 | `memory.gistify` | 写入 `gist_text`，将原文移出 MCP 可达范围 |
 | `memory.restore` | 用户恢复梗概化记忆的原文分辨率 |
 | `memory.archive` | 将低强度记忆标记为归档 |
@@ -199,15 +200,16 @@ $STEELHEAD_HOME/
 - `seq`：SQLite 自增主键，服务端顺序；
 - `event_id`：UUIDv7，全局唯一，便于导出和审计；
 - `recorded_at`：服务端 UTC 记录时间；
-- `scope`：`core`、`chat`、`work`、`diary`；
-- `category`：`personality`、`relationship`、`episodic`、`skill`、`expert`、`project`；
-- `kind`：`event`、`fact`、`preference`、`commitment`、`reflection`、`state`、`diary`；
+- `scope`：`core`、`chat`、`work`、`diary`；系统事件可为 NULL；
+- `category`：`personality`、`relationship`、`episodic`、`skill`、`expert`、`project`；系统事件可为 NULL；
+- `kind`：`event`、`fact`、`preference`、`commitment`、`reflection`、`state`、`diary`；系统事件可为 NULL；
 - `payload.source`：来源追踪，不能为空；
 - `payload.target_id`：单目标管理事件的目标 ID；
 - `payload.derived_from`：派生记忆的来源 ID 数组；
 - `payload.granularity`：`memory.forget` 的 `chain` 或 `version`；
 - `payload.gist_text`：`memory.gistify` 生成的摘要或梗概；
 - `payload.as_of`：管理事件计算保留分数时使用的时间；
+- `payload.decision` / `payload.reviewer` / `payload.reviewed_at`：`memory.review` 的审批信息；
 - `payload.idempotency_key`：维护事件幂等键；
 - `payload.user_confirmed` / `payload.confirmation_message_id`：写 `core` 时必须提供。
 
@@ -229,7 +231,8 @@ $STEELHEAD_HOME/
 - `scope`；
 - `category`；
 - `kind`；
-- `target_id`。
+- `target_id`；
+- `session_id`。
 
 普通操作只追加事件。唯一例外是 `memory.purge` 由本地 CLI 在同一数据库中清理正文，并写入 purge 审计事件。
 
@@ -249,9 +252,11 @@ $STEELHEAD_HOME/
 - `category=personality`，`kind ∈ {preference, fact}`；
 - `category=skill`，`kind=preference`。
 
-写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `pending_review=1`，在 `core_review_delay_hours` 内不进入启动包，用户通过 `steelhead review` 确认后生效。
+写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `status=pending`、`pending_review=1`，不进入启动包；只有通过 `steelhead review` 的 `memory.review` 批准后才生效。`core_review_delay_hours` 只用于提醒用户处理，不自动批准，也不自动让旧版本失效。
 
-人格卡是 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，由维护任务生成，必须带 `derived_from`。
+在批准前，旧版本继续保持 `active`。批准后才把旧版本置为 `superseded`；拒绝后新版本进入 `rejected`，旧版本继续有效。
+
+人格卡是 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，由维护任务生成，必须带 `derived_from`，同样需要 review。
 
 ### 5.5 canonical_key
 
@@ -296,20 +301,25 @@ CREATE TABLE memory_events (
   event_id TEXT NOT NULL UNIQUE,
   recorded_at TEXT NOT NULL,
   event_type TEXT NOT NULL,
-  scope TEXT NOT NULL,
-  category TEXT NOT NULL,
-  kind TEXT NOT NULL,
+  session_id TEXT,
+  target_id TEXT,
+  scope TEXT,
+  category TEXT,
+  kind TEXT,
   payload_json TEXT,
   purged_json TEXT,
   applied_at TEXT NOT NULL
 );
+
+CREATE INDEX ix_events_target ON memory_events(target_id);
+CREATE INDEX ix_events_session ON memory_events(session_id);
 
 CREATE INDEX ix_events_time ON memory_events(recorded_at);
 CREATE INDEX ix_events_scope_category ON memory_events(scope, category);
 CREATE INDEX ix_events_type_seq ON memory_events(event_type, seq);
 ```
 
-`seq` 是唯一顺序来源。单实例下不需要设备序号或 HLC。
+`seq` 是唯一顺序来源。单实例下不需要设备序号或 HLC。`memory.reinforce`、`memory.purge` 等系统事件允许 `scope/category/kind` 为 NULL；`session_id` 和 `target_id` 可为空，但能关联时优先填写。
 
 ### 6.3 当前记忆视图
 
@@ -365,6 +375,8 @@ CREATE INDEX ix_items_retention ON memory_items(scope, status, retention_score);
 `status` 取值：
 
 - `active`；
+- `pending`（core 待审批候选）；
+- `rejected`（审批拒绝的候选）；
 - `superseded`；
 - `archived`；
 - `stale`；
@@ -395,6 +407,7 @@ CREATE VIRTUAL TABLE memory_fts USING fts5(
 CREATE TABLE memory_derivations (
   derived_id TEXT NOT NULL,
   source_id TEXT NOT NULL,
+  source_fidelity TEXT NOT NULL DEFAULT 'full',
   PRIMARY KEY (derived_id, source_id)
 );
 
@@ -457,7 +470,8 @@ MCP tool call
 - 同 scope 内相同 `canonical_key` 的 active 记忆存在时返回 `DUPLICATE_KEY`；
 - `item_id = event_id`；
 - `version_root_id = item_id`；
-- `status=active`、`fidelity=full`；
+- 非 `core` 写入 `status=active`；`core` 写入 `status=pending`、`pending_review=1`；
+- `fidelity=full`；
 - 计算 `occurred_ms`、`recorded_ms`、`valid_from_ms`、`valid_to_ms`、`sort_ms`；
 - 写入 FTS 和 derivations。
 
@@ -466,30 +480,45 @@ MCP tool call
 - `payload.target_id` 指向旧版本；
 - 创建新 `memory_items` 行，`version_root_id` 继承旧链；
 - `supersedes_id = target_id`；
-- 旧版本变为 `superseded`；
-- 新版本为 `active`；
 - 支持 `expected_version`（通常等于旧版本的 `updated_event_seq`）；
 - 版本不匹配返回 `STALE_WRITE`，不覆盖并发修改；
+- 非 `core` 更新：旧版本变为 `superseded`，新版本为 `active`；
+- `core` 更新：新版本为 `pending`，`pending_review=1`，旧批准版本继续保持 `active`，不立即失效；
+- 只有 `memory.review` 批准后，旧版本才变为 `superseded`，新版本变为 `active`；
+- `memory.review` 拒绝后，新版本变为 `rejected` 或 `deleted`，旧批准版本继续有效；
 - 不需要 `conflict` / `is_preferred` / `memory.resolve`。
 
-### 7.4 `memory.gistify`
+### 7.4 `memory.review`
 
-- `payload.target_id` 指向目标；
-- `payload.gist_text` 必须存在；
-- `fidelity` 从 `full` 降为 `summary` 或 `gist`；
-- FTS 改为 gist 分词，不再索引原文；
-- MCP 只返回 `gist_text`；
+- 只由本地 CLI `steelhead review` 触发，不通过 MCP 暴露；
+- `payload.target_id` 指向待审批版本；
+- `payload.decision` 为 `approve` 或 `reject`；
+- `payload.reviewer`、`reviewed_at` 和可选的 `reason` 写入事件；
+- `approve`：目标行 `status=active`、`pending_review=0`，其父版本变为 `superseded`；
+- `reject`：目标行 `status=rejected` 或 `deleted`，父版本仍为 `active`；
+- `core_review_delay_hours` 只用于提醒，不自动批准或失效；
+- 批准/拒绝记录必须作为 `memory.review` 事件持久化，重建后不能回退成 pending。
+
+### 7.5 `memory.gistify`
+
+- `payload.target_id` 指向版本链中的任意目标；
+- 服务端解析它的 `version_root_id`，默认对整条版本链降级；
+- `payload.gist_text` 必须存在；如果链内多个版本需要不同摘要，使用 `payload.gist_by_item_id`；
+- 链内所有版本的 `fidelity` 从 `full` 降为 `summary` 或 `gist`；
+- 所有版本的 FTS 改为 gist 分词，不再索引原文；
+- MCP 只返回 `gist_text`，`memory_history` 也只能看到 gist；
+- `memory_derivations` 中 `source_id` 命中该链且 `source_fidelity=full` 的派生记忆标记为 `stale`；
 - 原文保留在数据库审计字段，但 MCP 不可达；
 - 人格卡不参与自动 gistify。
 
-### 7.5 `memory.restore`
+### 7.6 `memory.restore`
 
 - 仅由本地 CLI `steelhead restore <id>` 触发；
 - `fidelity` 恢复为 `full`；
 - 重新把原文分词写入 FTS；
 - 这是用户主动提醒模型，不是模型自己回忆出来。
 
-### 7.6 `memory.archive`
+### 7.7 `memory.archive`
 
 - 目标行状态改为 `archived`，设置 `archived_at`；
 - 从默认 FTS 检索中降权或排除；
@@ -497,7 +526,7 @@ MCP tool call
 - 管理事件写 `as_of` 和 `idempotency_key`；
 - 单实例维护任务按配置的周期运行。
 
-### 7.7 `memory.forget`
+### 7.8 `memory.forget`
 
 - 默认 `granularity=chain`，整条 `version_root_id` 变为 `deleted`；
 - `granularity=version` 只处理指定版本；
@@ -506,7 +535,7 @@ MCP tool call
 - 写入 tombstone，触发 `profile.md` 和人格卡重新生成；
 - 物理清理由本地 CLI 执行 `memory.purge`。
 
-### 7.8 `memory.purge`
+### 7.9 `memory.purge`
 
 - 只由本地 CLI 执行，不通过 MCP 暴露；
 - 在单机事务内清理目标正文；
@@ -515,36 +544,41 @@ MCP tool call
 - 写入 purge 审计事件；
 - 提示用户清理外部备份。
 
-### 7.9 `memory.reinforce`
+### 7.10 `memory.reinforce`
 
 - `memory_session_end` 写一条 `memory.reinforce`；
 - payload 包含本会话实际使用的 `item_id` 列表和 `as_of`；
 - `recall_count` 和 `last_recalled_at` 由该事件派生；
 - 不按每次 recall 写事件。
 
-### 7.10 `memory.reflect`
+### 7.11 `memory.reflect`
 
-- 创建 `kind=reflection` 或 `kind=commitment` 的派生记忆；
-- `payload.derived_from` 必填；
-- 写入 `memory_derivations`；
+- 维护任务创建的反思、合并和人格卡：`payload.derived_from` 必填；
+- `memory_session_end` 创建的会话摘要：`payload.derived_from` 可以为空，但必须带 `conversation_id`；
+- 写入 `memory_derivations`，并为每个来源记录 `source_fidelity`；
 - 会话摘要：`category=episodic`、`kind=reflection`、`tags` 含 `session_summary`，scope 为当前 profile 私有 scope；
 - 人格卡：`category=personality`、`kind=reflection`、`canonical_key=personality.card`，按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段；
-- 人格卡按 `core` 写入规则进入 review。
+- 人格卡按 `core` 写入规则进入 `pending` 和 review。
 
-### 7.11 `diary.publish`
+### 7.12 `diary.publish`
 
 - 创建 `scope=diary`、`category=project`、`kind=diary` 的记忆；
 - 由 work profile 写入；
 - 必须通过脱敏、字段白名单和 `visibility` 检查；
 - 聊天 profile 只读。
 
-### 7.12 状态机
+### 7.13 状态机
 
 ```text
 active
-  ├── memory.update -> superseded
+  ├── core update -> pending
+  ├── non-core update -> superseded
   ├── memory.archive -> archived
   └── memory.forget -> deleted
+
+pending
+  ├── memory.review approve -> active（父版本 superseded）
+  └── memory.review reject -> rejected（父版本保持 active）
 
 deleted
   └── memory.purge -> purged
@@ -557,6 +591,8 @@ summary/gist
 ```
 
 - `active`：正常召回；
+- `pending`：core 待审批，默认不召回；
+- `rejected`：审批拒绝，默认不召回，仅审计；
 - `superseded`：历史查询可见；
 - `archived`：默认不召回，`include_archived` 可返回 gist；
 - `stale`：来源变化，等待重新生成；
@@ -576,7 +612,19 @@ summary/gist
 
 不需要 HLC、设备身份或分布式锁。
 
-### 8.2 Tailscale 部署
+### 8.2 HTTP 路由与 Token 隔离
+
+HTTP 模式没有全局 `profile`。每个路由都绑定固定的 profile 和独立 token：
+
+| 路由 | profile | token |
+|---|---|---|
+| `/mcp` | chat | `STEELHEAD_CHAT_TOKEN` |
+| `/mcp/work` | work | `STEELHEAD_WORK_TOKEN` |
+| `/mcp/maintenance/chat` | chat + maintenance | `STEELHEAD_CHAT_MAINT_TOKEN` |
+
+网关必须在路由层校验 token 与目标路径、profile 严格匹配；chat token 访问 `/mcp/work` 返回 `403 PROFILE_MISMATCH`。stdio 模式由启动参数 `--profile` 绑定，不接受模型传入 profile。
+
+### 8.3 Tailscale 部署
 
 推荐：
 
@@ -597,13 +645,13 @@ summary/gist
 - Tailscale ACL；
 - 管理 CLI 仅通过 SSH/本地终端访问。
 
-### 8.3 会话
+### 8.4 会话
 
 会话由 `session_id` 标识，不由进程标识。`memory_session_start` 返回 `session_id`；闲置超过 `session.idle_timeout_minutes` 后失效。
 
 未携带或无效 `session_id` 时，服务端先执行一次完整启动，把启动包放在结果的 `session_bootstrap` 字段中，再返回原请求。
 
-### 8.4 备份
+### 8.5 备份
 
 使用 SQLite 在线备份接口：
 
@@ -617,7 +665,7 @@ steelhead backup --to backups/steelhead-2026-12-08.sqlite
 - 备份不参与运行时同步；
 - 可选的 `exports/events-YYYY-MM.jsonl` 仅供审计/迁移。
 
-### 8.5 服务器不可达
+### 8.6 服务器不可达
 
 客户端无法连接服务器时：
 
@@ -650,10 +698,10 @@ steelhead-mcp --profile work --maintenance
 
 ### 9.2 工具列表
 
-所有读写工具携带 `session_id`：
+所有读写工具携带 `session_id`；Profile 由 stdio 启动参数或 HTTP 路由/Token 绑定决定，不能由模型传入：
 
 ```text
-memory_session_start(profile, first_message?, budget_tokens?)
+memory_session_start(first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
                 tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
@@ -662,7 +710,6 @@ memory_timeline(session_id, from?, to?, scope?, category?, limit?)
 memory_history(session_id, id)
 memory_update(session_id, id, expected_version?, patch)
 memory_forget(session_id, id, granularity?, reason?)
-memory_restore(session_id, id)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
 diary_read(session_id, query?, project?, from?, to?, limit?)
@@ -984,12 +1031,33 @@ diary_read(session_id, query?, project?, from?, to?, limit?)
 
 ```toml
 [server]
-profile = "chat"
-transport = "http"
+mode = "http"
 bind = "127.0.0.1"
 port = 8787
 data_dir = "~/Steelhead"
 timezone = "Asia/Shanghai"
+
+# stdio 模式使用此配置；HTTP 模式不使用全局 profile
+[stdio]
+profile = "chat"
+
+[http.routes.chat]
+path = "/mcp"
+profile = "chat"
+token_env = "STEELHEAD_CHAT_TOKEN"
+maintenance = false
+
+[http.routes.work]
+path = "/mcp/work"
+profile = "work"
+token_env = "STEELHEAD_WORK_TOKEN"
+maintenance = false
+
+[http.routes.maintenance_chat]
+path = "/mcp/maintenance/chat"
+profile = "chat"
+token_env = "STEELHEAD_CHAT_MAINT_TOKEN"
+maintenance = true
 
 [storage]
 sqlite_busy_timeout_ms = 5000
@@ -1046,15 +1114,15 @@ MCP 客户端示例：
   "mcpServers": {
     "steelhead-chat": {
       "url": "https://steelhead.tailnet.ts.net/mcp",
-      "headers": {"Authorization": "Bearer <token>"}
+      "headers": {"Authorization": "Bearer ${STEELHEAD_CHAT_TOKEN}"}
     },
     "steelhead-work": {
       "url": "https://steelhead.tailnet.ts.net/mcp/work",
-      "headers": {"Authorization": "Bearer <token>"}
+      "headers": {"Authorization": "Bearer ${STEELHEAD_WORK_TOKEN}"}
     },
     "steelhead-chat-maintenance": {
       "url": "https://steelhead.tailnet.ts.net/mcp/maintenance/chat",
-      "headers": {"Authorization": "Bearer <token>"}
+      "headers": {"Authorization": "Bearer ${STEELHEAD_CHAT_MAINT_TOKEN}"}
     }
   }
 }
@@ -1096,20 +1164,25 @@ MCP 客户端示例：
 - 写入失败回滚；
 - 重启后按 `seq` 重放事件，修复物化视图。
 
-### 15.3 重建
+### 15.3 原地重建
 
 ```text
 steelhead rebuild
 ```
 
-流程：
+重建不替换正在运行的数据库文件。CLI 连接同一个 SQLite，使用 `BEGIN EXCLUSIVE` 事务：
 
-1. 获取写锁；
-2. 创建临时 SQLite；
-3. 按 `seq` 读取全部 `memory_events`；
-4. 重放 `memory_items`、`memory_fts`、`memory_derivations`；
-5. 校验计数；
-6. 原子替换数据库。
+1. 获取数据库独占写锁；
+2. `DELETE FROM memory_items`；
+3. `DELETE FROM memory_fts`；
+4. `DELETE FROM memory_derivations`；
+5. 按 `seq` 顺序重放全部 `memory_events`；
+6. 校验计数；
+7. `COMMIT`。
+
+运行中的服务会等待 SQLite 写锁释放，不会继续写旧 inode。禁止使用 `os.replace` 或原子改名替换在线数据库文件。
+
+如果需要物理文件级重建，必须先停止 MCP 服务，再执行离线替换。
 
 ### 15.4 数据完整性检查
 
@@ -1217,14 +1290,14 @@ steelhead doctor
 
 - single-instance HTTP/stdio；
 - session_id、bootstrap、personality 优先；
-- `memory_remember / recall / timeline / history / update / forget / restore / profile / session_end`；
+- `memory_remember / recall / timeline / history / update / forget / profile / session_end`；
 - keyword 检索、安全 FTS；
 - core review 和 profile 配方。
 
 ### Milestone 2：Tailscale 与维护模式
 
 - Tailscale HTTPS 部署；
-- bearer token；
+- 按路由隔离的 bearer token；
 - maintenance 任务队列；
 - `memory.reinforce`；
 - 会话摘要和人格卡。
@@ -1233,7 +1306,7 @@ steelhead doctor
 
 - frontmatter；
 - CLI/MCP 共用发布管线；
-- R17 脱敏；
+- 脱敏规则；
 - chat/work 隔离测试。
 
 ### Milestone 4：质量与可选向量

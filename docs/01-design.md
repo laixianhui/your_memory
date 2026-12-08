@@ -166,7 +166,7 @@ SQLite 保存：
 - 会话和任务状态；
 - 数据库版本和配置元数据。
 
-SQLite 使用 WAL 模式；单进程内通过事务串行化写入。备份使用 SQLite 在线备份接口，不直接复制运行中的数据库文件。
+SQLite 使用 WAL 模式；单进程内通过事务串行化写入。备份使用 SQLite 在线备份接口，不直接复制运行中的数据库文件。重建必须在原库内使用 `BEGIN EXCLUSIVE` 事务原地重放，禁止用 `os.replace` 替换运行中的数据库文件。
 
 ### 3.4 用户画像快照
 
@@ -234,7 +234,11 @@ SQLite 使用 WAL 模式；单进程内通过事务串行化写入。备份使�
 - 人格记忆必须可编辑、可版本化、可回滚；
 - 人格记忆不参与普通自然遗忘，不会被自动归档或梗概化；
 - 人格卡建议不超过 600 tokens；超出时压缩成结构化人格卡；
-- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务。
+- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务；
+- core 新版本先进入 `pending`，旧批准版本继续保持 `active`；
+- 只有 `memory.review` 批准后，旧版本才变为 `superseded`，新版本生效；
+- 拒绝后新版本进入 `rejected`，旧批准版本继续有效；
+- `core_review_delay_hours` 只用于提醒，不自动批准或让旧版本失效。
 
 人格卡本身是一条 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，按段落保存，并通过 `derived_from` 指向人格证据。启动包优先加载人格卡，不加载全部证据。
 
@@ -607,6 +611,8 @@ score =
 - 同一事实链使用 `version_root_id` 聚合；
 - 事实变化同时写入 `valid_from` / `valid_to`；
 - 单实例写入由 SQLite 事务串行化；更新可携带 `expected_version`，版本不匹配返回 `STALE_WRITE`；
+- `core` 更新先创建 `pending` 候选，父版本保持 `active`；
+- `memory.review` 批准后才将父版本置为 `superseded`，拒绝则候选变为 `rejected`；
 - 不需要 `conflict`、`is_preferred` 或跨设备分叉合并。
 
 更新不是遗忘。旧版本仍然可以回答“我以前是什么样”，但不会污染“我现在是谁”。
@@ -628,8 +634,10 @@ score =
 
 梗概化后：
 
+- 梗概化默认作用于整条版本链，不只处理单个版本；
 - FTS 只索引 `gist_text`，不再索引原文；
 - 所有 MCP 工具对 `fidelity != full` 的记忆只返回 `gist_text`；
+- `memory_derivations.source_fidelity=full` 的派生记忆自动标记为 `stale`；
 - `include_archived` 和历史查询都不能取回原文；
 - 原文只保留为用户审计数据，只能通过本地 CLI `steelhead show --raw <id>` 查看，不经过模型；
 - 用户执行 `steelhead restore <id>` 时写入 `memory.restore`，把 `fidelity` 恢复为 `full`。这是用户主动提醒模型，不是模型自己想起来。
@@ -676,6 +684,8 @@ Steelhead 只保证在自己的数据目录和数据库备份中按要求清理�
 | 状态 | 含义 | 默认召回 | MCP 历史查询 |
 |---|---|---|---|
 | `active` | 当前有效 | 是 | 是 |
+| `pending` | core 变更待审批 | 否 | 审批 CLI 可见 |
+| `rejected` | core 变更被拒绝 | 否 | 仅审计 |
 | `superseded` | 已被新版本替代 | 否 | 是 |
 | `archived` | 自然衰减 | 否 | `include_archived=true` 时返回 gist |
 | `stale` | 来源变化，待重新生成 | 否 | 否 |
@@ -690,12 +700,12 @@ Steelhead 只保证在自己的数据目录和数据库备份中按要求清理�
 
 ## 8. MCP 概念接口
 
-所有读写工具都携带 `session_id`。未携带或无效时，服务端自动执行一次 `memory_session_start`，把启动包放在 `session_bootstrap` 字段中，并保证人格层在返回结果之前已加载。
+所有读写工具都携带 `session_id`。未携带或无效时，服务端自动执行一次 `memory_session_start`，把启动包放在 `session_bootstrap` 字段中，并保证人格层在返回结果之前已加载。Profile 不由工具参数传入，而由 stdio 启动参数或 HTTP 路由/Token 绑定决定。
 
 核心工具：
 
 ```text
-memory_session_start(profile, first_message?, budget_tokens?)
+memory_session_start(first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
                 tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
@@ -704,7 +714,6 @@ memory_timeline(session_id, from?, to?, scope?, category?, limit?)
 memory_history(session_id, id)
 memory_update(session_id, id, expected_version?, patch)
 memory_forget(session_id, id, granularity?, reason?)
-memory_restore(session_id, id)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
 diary_read(session_id, query?, project?, from?, to?, limit?)
@@ -794,8 +803,10 @@ work diary
 1. 家里主机、NAS 或廉价 VPS；
 2. Steelhead MCP Server 只绑定 `127.0.0.1` 或 Tailscale 地址；
 3. 远程客户端通过 Tailscale 访问；
-4. 使用 bearer token 或 Tailscale ACL 认证；
-5. 不向公网开放端口。
+4. HTTP 模式下为 chat、work、maintenance 路由分别配置独立 token；
+5. 网关强制校验 token 与路由/profile 匹配；
+6. 使用 Tailscale ACL 作为第二层防护；
+7. 不向公网开放端口。
 
 客户端连接方式：
 
