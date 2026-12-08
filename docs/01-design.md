@@ -1,6 +1,6 @@
 # Steelhead 个人记忆框架：设计文档
 
-- 状态：Draft v0.1
+- 状态：Draft v0.2
 - 目标用户：单人、多设备、本地优先
 - 对外形态：MCP Server
 - 核心数据形态：线性事件时间线 + 可重建索引
@@ -62,7 +62,7 @@ Steelhead 不是一个多租户记忆平台，也不是一个大型知识库。
 
 隔离必须由 MCP 工具白名单和查询约束实现，不能只依赖提示词。
 
-`scope` 与 `category` 的合法组合由 §4.1 的矩阵统一约束。`core` 只接受人格记忆和跨模式通用工作方法偏好；写入必须由用户确认，并在生效前经过 review 延迟。
+`scope` 与 `category` 的合法组合由 §4.1 的矩阵统一约束。`core` 只接受人格记忆和跨模式通用工作方法偏好；写入必须由用户确认，并在用户通过本地 CLI 批准（review）后才生效。
 
 ### 2.5 追加式记录，索引可重建
 
@@ -110,7 +110,7 @@ MCP Server 是唯一记忆入口。
 - 校验数据；
 - 追加事件；
 - 更新本地索引；
-- 提供时间线、语义和当前事实查询；
+- 提供时间线、关键词、叙事和当前事实查询（V1 不含向量语义检索）；
 - 在新会话首次读取时按 category 组装上下文；
 - 先加载人格记忆，再加载其他类别；
 - 按客户端权限限制可访问的 scope。
@@ -146,7 +146,7 @@ SQLite 保存：
 
 人格卡本身是一条 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆，按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段保存，并通过 `derived_from` 指向人格证据。
 
-`profile.md` 和人格卡都是派生产物，不是新的写入入口。用户修改画像时，应生成新的 `core` 记忆事件；人格卡由维护任务重新生成。
+`profile.md` 和人格卡都是派生产物，不是新的写入入口。用户修改画像时，应生成新的 `core` 记忆事件；人格卡由 chat profile 的维护任务重新生成，以新版本的形式更新，并且和其他 `core` 写入一样需要用户批准。
 ## 4. 记忆分类
 
 记忆不能只按“事实 / 事件”来分。Steelhead 使用三个正交维度：
@@ -207,7 +207,8 @@ SQLite 保存：
 - 人格记忆必须可编辑、可版本化、可回滚；
 - 人格记忆不参与普通自然遗忘，不会被自动归档或梗概化；
 - 人格记忆有硬上限，建议不超过 600 tokens；超出时压缩成结构化人格卡，而不是无限增长。
-- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务。
+- 人格卡不存在时，加载人格证据并截断到 600 tokens，同时返回 `personality_card_missing=true` 并生成维护任务；
+- 人格证据和人格卡都只在用户批准后进入启动包；未批准的新版本不替换已批准的旧版本，被拒绝的新版本会被删除，旧版本继续有效。
 
 人格卡按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段，启动包只加载人格卡，不加载全部证据。
 人格记忆不是“所有关于用户的事实”，也不是每次会话的临时情绪。它是稳定的底层画像。
@@ -352,6 +353,7 @@ text = 用户提到最近项目压力很大
 | 6 | 触发的 skill / expert | 触发的 skill / expert | 400 |
 | 7 | 明确提到项目时的 diary | 明确提到的项目详情 | 400 |
 
+- 会话摘要的 `derived_from` 由服务端自动填写为本会话创建和召回过的记忆，可以为空，但必须带 `conversation_id`；
 - 会话摘要：`category=episodic`、`kind=reflection`、`tags` 含 `session_summary`，写入当前 profile 的私有 scope。
 - 开放事项：`category=episodic`、`kind=commitment`，scope 同上。
 - 人格卡按段落存储，work profile 只加载 `communication` 和 `work_style` 等与工作相关的段落。
@@ -375,10 +377,11 @@ text = 用户提到最近项目压力很大
 
 规则：
 
-- personality 预算先扣除，不能被其他类别挤占；
+- 分项预算是每层上限，各层上限之和可以超过总预算；按层号顺序装填，达到总预算后跳过后续层，计入 `omitted_count`；
+- personality 预算先扣除，不能被其他类别挤占，也不会因总预算不足被跳过；
 - skill 和 expert 只有在第一条消息包含明确任务或主题时才加载；
 - project 和 diary 只有在用户明确提到项目时才加载；
-- 默认不加载 `superseded`、`archived`、`stale`、`deleted`、`purged`；
+- 默认不加载 `superseded`、`archived`、`stale`、`deleted`、`purged`，也不加载未批准的 `core` 记忆；
 - 启动包返回 `loaded_ids` 和 `omitted_count`，防止模型误以为已经加载全部记忆；
 - 任何类别超出预算时使用 `gist_text` 或摘要替代，不截断到语义不完整；
 - token 计数使用固定估算：中文按 1 字约 1 token，其他文本按 `len(text) / 4`，保证各设备一致。
@@ -569,9 +572,10 @@ score =
 - 所有生成内容由客户端模型产出，服务端只校验后写事件，不内置 LLM 调用；
 - 梗概化、合并、反思和人格卡压缩通过 `maintenance` 模式工具完成，普通会话不暴露；
 - 会话结束时写一条 `memory.reinforce`，记录本会话实际使用的记忆 ID；
-- 所有派生产物必须写 `derived_from`，无法追踪来源的内容拒绝写入；
+- 维护任务的派生产物（梗概、反思、合并、人格卡）必须写非空的 `derived_from`，无法追踪来源的内容拒绝写入；会话摘要的 `derived_from` 由服务端自动填写，可以为空；
+- 跨多条链的影响（同键并发冲突、派生记忆失效、召回统计、review 结果）由独立的第二阶段计算统一得出，保证增量合并与全量重建一致；
 - `memory.archive`、`memory.gistify` 使用 `idempotency_key = sha256(event_type + target_id + as_of_date)`，重复事件只取 HLC 最小的一条；
-- 整合只能生成新事件，不能修改原始事件；purge 是唯一例外，由原写入设备把 payload 改写为脱敏存根。
+- 整合只能生成新事件，不能修改原始事件；purge 是唯一例外，由原写入设备（设备已退役时由 leader 代为）把 payload 改写为脱敏存根，存根保留目标 ID 等结构字段。
 
 ### 7.3 版本链
 
@@ -594,7 +598,9 @@ score =
 - 事实变化同时写入 `valid_from` / `valid_to`；
 - 同一链内对同一 `target_id` 的多个 update 形成分叉；
 - 分叉头都是 `active`，用 `conflict=1` 标记，HLC 最大者为 `is_preferred=1`；
-- `memory.resolve` 可以一次替代多个分叉头，`target_ids` 是数组；
+- 离线设备各自 create 同 scope 同 `canonical_key` 的记忆时，两条链属于同一冲突组，同样按 `conflict` / `is_preferred` 处理；
+- `memory.resolve` 可以一次替代多个分叉头或同键冲突的链头，`target_ids` 是数组；被合并的版本永久保持 `superseded`，不会因合并版本后来被删除而恢复；
+- `scope=core` 的新版本只有在用户批准后才替代旧版本；
 - 链内状态由“按 HLC 排序后折叠”的纯函数派生，增量应用和全量重建必须得到同一结果。
 
 更新不是遗忘。旧版本仍然可以回答“我以前是什么样”，但不会污染“我现在是谁”。
@@ -616,11 +622,14 @@ score =
 
 梗概化后：
 
+- 梗概化以整条版本链为单位，链内所有版本一起降级，避免通过历史版本取回细节；
+- 派生自该链的反思和摘要变为 `stale`，重新生成，避免派生内容保留细节；
+- 归档只作用于已梗概化的记忆；
 - FTS 只索引 `gist_text`，不再索引原文；
 - 所有 MCP 工具对 `fidelity != full` 的记忆只返回 `gist_text`；
 - `include_archived` 和历史查询都不能取回原文；
 - 原文只保留为用户审计数据，只能通过本地 CLI `steelhead show --raw <id>` 查看，不经过模型；
-- 用户执行 `steelhead restore <id>` 时写入 `memory.restore`，把 `fidelity` 恢复为 `full`。这是用户主动提醒模型，不是模型自己想起来。
+- 用户执行 `steelhead restore <id>` 时写入 `memory.restore`，把 `fidelity` 恢复为 `full`。restore 只存在于本地 CLI，不是 MCP 工具；这是用户主动提醒模型，不是模型自己想起来。
 
 模型能访问的只有摘要或梗概；原文作为用户审计数据保留，模型无法取回。
 
@@ -628,7 +637,7 @@ score =
 
 当用户说“忘掉这件事”“删除这条记忆”时，执行真正删除。
 
-- 默认作用于整条版本链：`granularity=chain`；
+- 默认作用于整条版本链：`granularity=chain`；如果这条链通过 `memory.resolve` 合并过其他链，被合并的链一起删除；
 - 需要只删除某个错误版本时，显式使用 `granularity=version`；
 - 所有 `derived_from` 含被删来源的派生记忆标记为 `stale`，从默认召回中排除并进入重新生成队列；
 - 来源全部被删且无法重新生成的派生记忆一并 `deleted`；
@@ -641,10 +650,11 @@ score =
 ```text
 用户执行 steelhead purge <forget_event_id>，显式确认不可逆
   -> 本机写 memory.purge_request
-  -> 每台注册设备把本机写过的受影响事件正文替换为脱敏存根
+  -> 每台活跃设备把本机写过的受影响事件正文替换为脱敏存根
+  -> 已退役设备写过的事件由 leader 代为替换
   -> 清除本机 index、quarantine、logs、backups 中的对应正文
-  -> 每台设备写 memory.purge_ack
-  -> 所有注册且未退役设备 ack 到齐后，状态变为 purged
+  -> 每台设备写 memory.purge_ack（代写时注明 proxy）
+  -> purge 涉及的每台设备都有 ack 后，状态变为 purged
 ```
 
 Steelhead 只保证在受管副本中清除正文。以下位置不受控制，必须由用户自行处理：
@@ -691,7 +701,7 @@ Steelhead 只保证在受管副本中清除正文。以下位置不受控制，�
 核心工具：
 
 ```text
-memory_session_start(profile, first_message?, budget_tokens?)
+memory_session_start(first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
                 tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
@@ -701,7 +711,6 @@ memory_history(session_id, id)
 memory_update(session_id, id, patch)
 memory_resolve(session_id, target_ids, text, source)
 memory_forget(session_id, id, granularity?, reason?)
-memory_restore(session_id, id)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
 diary_read(session_id, query?, project?, from?, to?, limit?)
@@ -721,9 +730,9 @@ maintenance_submit(session_id, task_id, result)
 - `mode=semantic` 在未启用向量时返回 `MODE_UNAVAILABLE`，V1 使用 `keyword`；
 - `fidelity != full` 的记忆在所有 MCP 路径上只返回 `gist_text`；
 - `memory_forget` 默认删除整条版本链，并级联标记派生记忆；
-- `memory_purge` 只通过本地 CLI 执行，不暴露给模型；
-- 写 `core` 必须带 `user_confirmed=true`，并经过 review 延迟；
-- 每个 MCP 客户端配置一个 profile；
+- restore、purge、review 只通过本地 CLI 执行，不暴露给模型；
+- 写 `core` 必须带 `user_confirmed=true`，并在用户执行 `steelhead review` 批准后才生效，不会因时间到期自动生效；
+- 每个 MCP 客户端配置一个 profile，profile 只由进程启动参数决定，工具参数中没有 profile；
 - chat profile 只能访问 `core`、`chat` 和只读 `diary`；
 - work profile 只能访问 `core`、`work` 和可写 `diary`；
 - maintenance 工具只在 `--maintenance` 模式暴露，且按 profile 隔离。
@@ -808,12 +817,12 @@ events/
 4. 更新通过新事件替代旧事件；
 5. 删除通过 tombstone 事件表达；
 6. 每台设备在本地重建 SQLite 索引；
-7. 状态派生按版本链局部重放，增量结果必须等于按 HLC 全量重建；
-8. 新设备写 `device.register`，停用设备写 `device.retire`；
-9. `device_seq` 从本设备事件文件最后一条完整行恢复，不单独持久化；
+7. 状态派生分两阶段：链内按 HLC 局部重放，跨链影响统一重新计算；增量结果必须等于按 HLC 全量重建；
+8. 新设备写 `device.register`，停用设备写 `device.retire`；停用前先处理完待执行的 purge；
+9. `device_seq` 取本设备所有月份文件中的最大值，不单独持久化；
 10. 恢复设备身份默认生成新 `device_id`，只有显式复用且确认旧设备停用时才复用原 ID。
 
-物理清理由每台设备清除自己写过的正文并写 `memory.purge_ack`。Steelhead 不自动改写 Git 历史、Syncthing 历史版本或用户自行制作的备份。
+物理清理由每台设备清除自己写过的正文并写 `memory.purge_ack`；已退役设备的文件由 leader 代为清除。Steelhead 不自动改写 Git 历史、Syncthing 历史版本或用户自行制作的备份。
 
 ## 11. 用户可见体验
 
@@ -864,7 +873,7 @@ events/
 11. 自然遗忘通过摘要化和梗概化降低召回，而不是随机删除。
 12. 明确遗忘执行真删除，不用假遗忘欺骗用户。
 13. 系统可以在一台普通电脑上以单进程运行。
-14. 每次新会话首次读取记忆时，人格记忆先于其他类别加载。
+14. 任何一次记忆返回之前，本会话已加载人格记忆。
 15. 技能记忆和专家记忆只在对应任务或主题出现时加载。
 16. 新会话启动包不超过配置的 token 预算，并返回已加载和省略数量。
 17. 非法 scope × category 组合被拒绝，且不产生事件。
@@ -874,6 +883,10 @@ events/
 21. 时间排序使用 UTC 毫秒列，低精度时间按区间重叠查询。
 22. 中文 FTS 使用服务端构造的安全查询，不直接接受原始 MATCH 表达式。
 23. 未调用 session_start 时，首次 recall 自动返回含人格层的 session_bootstrap。
-24. work 写 core 受组合、确认和 review 延迟限制。
+24. work 写 core 受组合和确认限制；所有 core 写入（含人格卡）只在用户批准后生效，未批准或被拒绝的新版本不影响已批准的旧版本。
 25. V1 不启用向量时 semantic 返回 MODE_UNAVAILABLE。
 26. 脱敏规则能命中真实密钥值，且不误伤普通“token 预算”文本。
+27. 梗概化后，`memory_history` 和派生记忆也无法返回原文细节。
+28. purge 后重建索引无 pending；已退役设备写过的正文也能被清除。
+29. 目标尚未到达的事件持久化保存，进程重启后不丢失，目标到达后自动生效。
+30. 同机 chat 和 work 进程并发写入时 `device_seq` 不重复，也不被误判为多机复用 device_id。
