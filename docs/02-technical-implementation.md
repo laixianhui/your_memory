@@ -141,21 +141,26 @@ $STEELHEAD_HOME/
 
 ### 5.1 事件类型
 
-V1 只使用少量事件类型：
-
 | 事件类型 | 作用 |
 |---|---|
 | `memory.create` | 新建一条记忆 |
 | `memory.update` | 新建替代版本，标记旧版本失效，并建立版本链 |
-| `memory.gistify` | 将细节压缩为摘要或梗概，降低默认召回分辨率 |
+| `memory.resolve` | 合并多个并发分叉头，替代多个父版本 |
+| `memory.gistify` | 写入 `gist_text`，将原文移出 MCP 可达范围 |
+| `memory.restore` | 用户主动恢复梗概化记忆的原文分辨率 |
 | `memory.archive` | 将低强度记忆标记为归档，不删除原始事件 |
-| `memory.forget` | 用户明确遗忘，标记删除并产生 tombstone |
-| `memory.reflect` | 生成一条反思 |
+| `memory.reinforce` | 会话结束时记录实际被使用的记忆 ID，用于派生召回统计 |
+| `memory.forget` | 用户明确遗忘；默认作用于整条版本链并级联派生记忆 |
+| `memory.reflect` | 生成一条反思或会话摘要 |
+| `memory.purge_request` | 发起物理清理，列出受影响事件 |
+| `memory.purge_ack` | 设备确认已清除目标正文 |
+| `device.register` | 设备注册 |
+| `device.retire` | 设备退役 |
 | `diary.publish` | 发布一条开发日记投影 |
 
 ### 5.2 事件信封
 
-每条事件是一行 UTF-8 JSON：
+每条事件是一行 UTF-8 JSON。`scope` 和 `category` 必须是合法组合；`source` 固定在 `payload` 内。
 
 ```json
 {
@@ -166,7 +171,7 @@ V1 只使用少量事件类型：
   "hlc": "2026-12-08T14:22:31.123Z-c0007-windows-desktop",
   "recorded_at": "2026-12-08T14:22:31.123Z",
   "event_type": "memory.create",
-  "scope": "chat",
+  "scope": "core",
   "category": "personality",
   "kind": "preference",
   "payload": {
@@ -185,67 +190,124 @@ V1 只使用少量事件类型：
       "client": "chat",
       "conversation_id": "conv_001",
       "message_id": "msg_0042"
-    },
-    "supersedes_id": null
+    }
   }
 }
 ```
 
-字段说明：
+字段位置：
 
-- `event_id`：UUIDv7，按时间大致有序，全局唯一；
-- `device_id`：设备唯一标识；
-- `device_seq`：该设备单调递增序号；
-- `hlc`：混合逻辑时钟，用于多设备确定性排序；
-- `recorded_at`：本机记录时间，UTC；
-- `scope`：`core`、`chat`、`work`、`diary`；
-- `category`：`personality`、`relationship`、`episodic`、`skill`、`expert`、`project`；
-- `kind`：`event`、`fact`、`preference`、`commitment`、`reflection`、`state`、`diary`；
-- `payload`：具体内容；
-- `payload.canonical_key`：用于当前事实去重和冲突检测，可选；
-- `payload.target_id`：`memory.update` / `memory.gistify` / `memory.archive` / `memory.forget` 的目标记忆 ID；
-- `payload.supersedes_id`：更新时显式指定被替代的记忆 ID，可选；
-- `source`：来源追踪，不能为空；
-- `version_root_id`：应用后生成，用于聚合同一条事实或事件的所有版本；
-- `fidelity`：应用后生成，表示 `full`、`summary` 或 `gist`。
+- 顶层结构字段：`event_id`、`device_id`、`device_seq`、`hlc`、`recorded_at`、`event_type`、`scope`、`category`、`kind`、`payload`；
+- `payload.source`：来源追踪，不能为空；
+- `payload.canonical_key`：受控词表中的事实键，可选；
+- `payload.target_id`：单目标管理事件的目标记忆 ID；
+- `payload.target_ids`：`memory.resolve` 的多个父版本 ID 数组；
+- `payload.derived_from`：派生记忆的来源 ID 数组，派生记忆必填；
+- `payload.granularity`：`memory.forget` 的 `chain` 或 `version`，默认 `chain`；
+- `payload.gist_text`：`memory.gistify` 生成的摘要或梗概；
+- `payload.as_of`：管理事件计算保留分数时使用的时间；
+- `payload.idempotency_key`：管理事件的幂等键；
+- `payload.user_confirmed`：写 `core` 时必须为 `true`；
+- `payload.confirmation_message_id`：用户确认消息 ID。
 
-### 5.3 事件不可变
+以下字段是应用事件后生成的派生字段，不出现在事件中：
 
-事件写入后不能修改或删除。
+- `version_root_id`：聚合整条版本链；
+- `fidelity`：`full`、`summary` 或 `gist`；
+- `conflict`：是否有并发分叉头；
+- `is_preferred`：分叉头中 HLC 最大者；
+- `supersedes_id`：由 `target_id` 派生到 `memory_items`。
 
-- 修改记忆 = 写入 `memory.update`；
-- 自然遗忘 = 写入 `memory.gistify` 或 `memory.archive`；
-- 明确遗忘 = 写入 `memory.forget`；
-- 反思摘要 = 写入 `memory.reflect`；
-- 开发日记 = 写入 `diary.publish`。
+`scope` 为 `core`、`chat`、`work`、`diary`；`category` 为 `personality`、`relationship`、`episodic`、`skill`、`expert`、`project`；`kind` 为 `event`、`fact`、`preference`、`commitment`、`reflection`、`state`、`diary`。
 
-`superseded` 表示历史版本，`archived` 表示自然衰减，`deleted` 表示用户明确要求遗忘。三者不能混用。
+### 5.3 事件不可变与 purge 例外
 
-如果需要物理清理，必须通过单独的压缩/清理流程，并明确其跨设备影响。
+事件的结构字段（`event_id`、`device_id`、`device_seq`、`hlc`、`event_type`、`scope`、`category`、`kind`、`target_id`）写入后不可修改。
 
-### 5.4 `category` 定义
+普通操作只追加事件：
 
-`category` 是必填字段，表达记忆的性质和加载策略：
+- 修改记忆 = `memory.update`；
+- 并发合并 = `memory.resolve`；
+- 自然遗忘 = `memory.gistify` 或 `memory.archive`；
+- 用户恢复 = `memory.restore`；
+- 会话强化 = `memory.reinforce`；
+- 明确遗忘 = `memory.forget`；
+- 反思摘要 = `memory.reflect`；
+- 开发日记 = `diary.publish`。
 
-| category | 含义 | 新会话默认加载 |
-|---|---|---|
-| `personality` | 用户长期人格、价值观、沟通偏好、边界；AI 稳定人格 | **必须最先加载** |
-| `relationship` | 关系状态、共同经历、信任、敏感话题 | 加载小型摘要 |
-| `episodic` | 发生过的具体事件和时间线 | 加载最近 7 到 14 天 |
-| `skill` | 如何完成任务、流程、工具使用、用户偏好工作方法 | 任务触发后加载 |
-| `expert` | 领域知识、事实、判断依据、参考材料 | 主题触发后加载 |
-| `project` | 项目状态、任务、决策、代码相关记忆 | 项目触发后加载 |
+唯一允许的改写是 purge：由原写入设备把自己文件中的受影响事件的 `payload` 替换为脱敏存根。
 
-约束：
+```json
+{
+  "schema_version": 1,
+  "event_id": "0190...",
+  "device_id": "windows-desktop",
+  "device_seq": 17,
+  "hlc": "...",
+  "event_type": "memory.create",
+  "scope": "chat",
+  "category": "episodic",
+  "kind": "event",
+  "payload": null,
+  "purged": {
+    "by_event_id": "<memory.forget 的 event_id>",
+    "payload_sha256": "<原 payload 的哈希>"
+  }
+}
+```
 
-- `category=personality` 的记忆必须位于 `core` scope；
-- `category=personality` 默认 `pinned=1`；
-- 人格记忆必须有硬 token 上限，建议不超过 600 tokens；
-- 人格记忆超过上限时必须压缩成结构化人格卡，不能无限追加；
-- 人格记忆不参与自动 `memory.gistify` 或 `memory.archive`，只能通过显式人格卡更新处理；
-- `skill` 和 `expert` 不进入新会话默认上下文；
-- `project` 记忆属于 `work` scope，聊天模式只能通过 `diary` 投影读取；
-- `category` 不替代 `scope`：`scope` 管访问权限，`category` 管语义和加载策略。
+存根保留结构字段，因此依赖关系、`device_seq` 连续性和 tombstone 目标仍然成立，重建不会产生永久 pending。
+
+### 5.4 `category` 与 scope 合法矩阵
+
+`category` 是必填字段，表达记忆性质和加载策略。`scope` 与 `category` 的组合必须符合下表；非法组合返回 `INVALID_SCOPE_FOR_CATEGORY`，不写事件。
+
+| category | core | chat | work | diary |
+|---|:---:|:---:|:---:|:---:|
+| `personality` | ✓ |  |  |  |
+| `relationship` |  | ✓ |  |  |
+| `episodic` |  | ✓ | ✓ |  |
+| `skill` | ✓ | ✓ | ✓ |  |
+| `expert` |  | ✓ | ✓ |  |
+| `project` |  |  | ✓ | ✓（仅 `kind=diary`） |
+
+`core` 写入只允许：
+
+- `category=personality`，`kind ∈ {preference, fact}`；
+- `category=skill`，`kind=preference`。
+
+`core` 写入必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `pending_review=1`，在 `core_review_delay_hours`（默认 24）内不进入启动包，用户通过 `steelhead review` 确认后生效。work profile 写 `core` 还需通过 R17 脱敏规则和单条 200 字长度限制。
+
+人格记忆规则：
+
+- 单条 `category=personality` 记忆是证据；
+- 人格卡是一条 `category=personality`、`kind=reflection`、`canonical_key=personality.card` 的派生记忆；
+- 人格卡按 `communication`、`values`、`boundaries`、`ai_persona`、`work_style` 分段，`derived_from` 列出证据 ID；
+- 启动包优先加载人格卡；人格卡不存在时加载证据并截断到 600 tokens，返回 `personality_card_missing=true`；
+- 人格卡不参与自动 `gistify` 或 `archive`。
+- 人格卡由 `maintenance_submit` 生成，必须带 `derived_from`，不走普通用户写 core 的 `user_confirmed` 路径。
+
+`category` 不替代 `scope`：`scope` 管访问权限，`category` 管语义和加载策略。
+
+### 5.5 `canonical_key` 规范
+
+`canonical_key` 使用受控词表 `$STEELHEAD_HOME/keys.toml`，例如：
+
+```toml
+allowed_prefixes = [
+  "preference.communication.*",
+  "fact.location.*",
+  "personality.card"
+]
+```
+
+规则：
+
+- 写入时检查前缀是否在词表中；
+- 同 scope 内已有相同 `canonical_key` 的 active 记忆时，返回 `DUPLICATE_KEY` 和已有 ID，不自动替代；
+- 找到相似度高但键不同的记忆时，正常写入，同时返回 `similar_items`；
+- 跨设备同键并发 create 同步后由折叠函数标为 `conflict=1`；
+- 整合任务把“相似但键不同”的记忆列为合并候选。
 
 ## 6. SQLite 索引结构
 
@@ -263,9 +325,11 @@ CREATE TABLE meta (
 至少保存：
 
 - `schema_version`
-- `last_applied_hlc`
 - `last_rebuild_at`
 - `embedding_model`（启用向量时）
+- `fts_dict_hash`（用户词典变更时触发 FTS 重建提示）
+
+`last_applied_hlc` 不再是游标。是否已应用只看 `events.event_id`；读取位置只看 `event_files.byte_offset`。
 
 ### 6.2 已应用事件
 
@@ -280,6 +344,7 @@ CREATE TABLE events (
   scope TEXT NOT NULL,
   category TEXT NOT NULL,
   kind TEXT NOT NULL,
+  chain_key TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   applied_at TEXT NOT NULL
 );
@@ -292,9 +357,12 @@ CREATE INDEX ix_events_scope_time
 
 CREATE INDEX ix_events_category
   ON events(category, recorded_at);
+
+CREATE INDEX ix_events_chain
+  ON events(chain_key, hlc);
 ```
 
-`events` 表是事件日志的本地应用副本，便于审计和重建。JSONL 仍是事实来源。
+`events` 表是事件日志的本地应用副本，便于审计和重建。JSONL 仍是事实来源。`chain_key` 由 `target_id` / `target_ids` / `version_root_id` 派生，不写入事件 JSON。设备事件使用 `device:<device_id>`，purge 事件使用 `purge:<forget_event_id>`，`memory.reinforce` 和独立反思使用事件自身 ID。
 
 ### 6.3 当前记忆视图
 
@@ -306,10 +374,17 @@ CREATE TABLE memory_items (
   category TEXT NOT NULL,
   kind TEXT NOT NULL,
   text TEXT NOT NULL,
+  gist_text TEXT,
   occurred_at TEXT,
+  occurred_ms INTEGER,
+  occurred_end_ms INTEGER,
   recorded_at TEXT NOT NULL,
+  recorded_ms INTEGER NOT NULL,
   valid_from TEXT,
+  valid_from_ms INTEGER,
   valid_to TEXT,
+  valid_to_ms INTEGER,
+  sort_ms INTEGER NOT NULL,
   time_precision TEXT NOT NULL DEFAULT 'unknown',
   time_phrase TEXT,
   importance REAL NOT NULL DEFAULT 0.5,
@@ -322,28 +397,34 @@ CREATE TABLE memory_items (
   source_json TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'active',
   fidelity TEXT NOT NULL DEFAULT 'full',
-  gist_text TEXT,
   retention_score REAL NOT NULL DEFAULT 1.0,
   archived_at TEXT,
   last_recalled_at TEXT,
   recall_count INTEGER NOT NULL DEFAULT 0,
+  conflict INTEGER NOT NULL DEFAULT 0,
+  is_preferred INTEGER NOT NULL DEFAULT 1,
+  pending_review INTEGER NOT NULL DEFAULT 0,
+  chain_max_hlc TEXT NOT NULL,
   supersedes_id TEXT,
   created_event_id TEXT NOT NULL,
   updated_event_id TEXT NOT NULL,
   hlc TEXT NOT NULL
 );
 
-CREATE INDEX ix_items_scope_time
-  ON memory_items(scope, COALESCE(occurred_at, recorded_at));
+CREATE INDEX ix_items_scope_sort
+  ON memory_items(scope, sort_ms DESC);
 
 CREATE INDEX ix_items_current
-  ON memory_items(scope, status, valid_to);
+  ON memory_items(scope, status, valid_to_ms);
 
 CREATE INDEX ix_items_category
   ON memory_items(category, status);
 
 CREATE INDEX ix_items_version_root
   ON memory_items(version_root_id, status);
+
+CREATE INDEX ix_items_chain
+  ON memory_items(version_root_id, chain_max_hlc);
 
 CREATE INDEX ix_items_retention
   ON memory_items(scope, status, retention_score);
@@ -352,33 +433,32 @@ CREATE INDEX ix_items_key
   ON memory_items(canonical_key, status);
 ```
 
-`status` 取值：
+`status` 取值：`active`、`superseded`、`archived`、`stale`、`deleted`、`purged`。
 
-- `active`
-- `superseded`
-- `archived`
-- `deleted`
-- `purged`
-- `conflicted`
+`conflicted` 状态已删除。并发分叉通过 `status=active`、`conflict=1` 和 `is_preferred` 表示。
 
-`superseded` 只是历史版本，不代表遗忘；`archived` 是自然衰减后的低分辨率状态；`deleted` 才表示用户明确要求遗忘。
-`last_recalled_at` 和 `recall_count` 是本机召回统计，用于调节衰减，不要求跨设备一致，也不写入主事件日志。
+`last_recalled_at` 和 `recall_count` 由 `memory.reinforce` 派生，可重建；不再作为本机私有统计。
+
+`fidelity != full` 的记忆在所有 MCP 查询中只能返回 `gist_text`。原文只供本地 CLI 审计。
 
 ### 6.4 全文检索
+
+FTS 只索引服务端生成的分词列，不直接索引原文：
 
 ```sql
 CREATE VIRTUAL TABLE memory_fts USING fts5(
   item_id UNINDEXED,
-  category,
-  text,
-  gist_text,
-  search_terms,
-  tags,
-  tokenize = 'unicode61'
+  category UNINDEXED,
+  terms,
+  tag_terms,
+  tokenize = 'unicode61 remove_diacritics 2'
 );
 ```
 
-`search_terms` 是 jieba 预处理后的空格分隔词串。`text` 和 `gist_text` 都进入索引；默认召回优先返回 `gist_text`，历史查询再回到原文。写入、梗概化和重建索引时由程序生成，不由用户直接填写。
+- `terms`：`fidelity=full` 时是正文 jieba 分词；降级后只写 `gist_text` 的分词；
+- `tag_terms`：标签分词结果；
+- 原文 `text` 不进入 FTS，避免梗概化后仍被 MCP 搜回；
+- 查询表达式由服务端构造，不接受原始 MATCH 表达式。
 
 ### 6.5 关系链接
 
@@ -403,7 +483,35 @@ CREATE TABLE memory_links (
 
 V1 的 `narrative` 查询可以先基于时间窗口实现，不依赖关系表。
 
-### 6.6 同步游标
+### 6.6 派生、设备与 purge 表
+
+```sql
+CREATE TABLE memory_derivations (
+  derived_id TEXT NOT NULL,
+  source_id  TEXT NOT NULL,
+  PRIMARY KEY (derived_id, source_id)
+);
+
+CREATE INDEX ix_derivations_source ON memory_derivations(source_id);
+
+CREATE TABLE devices (
+  device_id      TEXT PRIMARY KEY,
+  display_name   TEXT,
+  registered_hlc TEXT NOT NULL,
+  retired_hlc    TEXT
+);
+
+CREATE TABLE purge_acks (
+  forget_event_id TEXT NOT NULL,
+  device_id       TEXT NOT NULL,
+  ack_hlc         TEXT NOT NULL,
+  PRIMARY KEY (forget_event_id, device_id)
+);
+```
+
+`memory_derivations` 是级联遗忘的基础。`devices` 定义“所有注册且未退役设备”，`purge_acks` 用于判断 purge 是否完成。
+
+### 6.7 同步游标
 
 ```sql
 CREATE TABLE event_files (
@@ -425,159 +533,141 @@ CREATE TABLE event_files (
 读取事件行
   -> JSON 解析
   -> schema 校验
+  -> scope × category 校验
   -> event_id 去重
-  -> 按 HLC 排序
-  -> 检查依赖（target_id）
+  -> 派生 chain_key
   -> 事务内写入 events
-  -> 更新 memory_items
-  -> 更新 FTS
-  -> 更新 meta.last_applied_hlc
+  -> 对该链按 HLC 局部重放
+  -> 更新 memory_items / memory_fts / memory_derivations
+  -> 更新管理事件幂等键
   -> commit
 ```
 
-所有操作必须幂等。重复应用同一 `event_id` 不应产生新结果。
+非法事件不写入索引，整行进入 `quarantine/`，由 `doctor` 报告。
+
+是否已应用只看 `events.event_id`，不使用 `last_applied_hlc` 过滤。离线晚到事件通过版本链局部重放处理，必须与全量重建结果一致。
+
+链键规则：
+
+- `memory.create`：`chain_key = event_id`；
+- 其他单目标事件：`chain_key = target.version_root_id`；
+- `memory.resolve`：多个父版本必须属于同一 `version_root_id`。
 
 ### 7.2 `memory.create`
 
-- 创建新的 `memory_items` 行；
+- 校验 `scope × category`；非法组合返回 `INVALID_SCOPE_FOR_CATEGORY`，不写事件；
+- `category=personality` 必须是 `scope=core`，不静默改写；
+- 写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`，默认进入 `pending_review=1`；
+- 同 scope 内已有相同 `canonical_key` 的 active 记忆时，返回 `DUPLICATE_KEY` 和已有 ID，不自动替代；
 - `item_id = event_id`；
 - `version_root_id = item_id`；
-- `category` 必须合法且与 event envelope 一致；
-- `category=personality` 时强制写入 `scope=core` 且 `pinned=1`；
-- 状态为 `active`；
-- `fidelity` 初始为 `full`；
-- 初始化 `retention_score`、`importance`、`emotional_salience`；
-- 写入 FTS。
+- `status=active`、`fidelity=full`、`conflict=0`、`is_preferred=1`；
+- 计算 `occurred_ms`、`recorded_ms`、`valid_from_ms`、`valid_to_ms`、`sort_ms`；
+- `chain_max_hlc = event.hlc`；
+- 写入 FTS terms 和 derivations。
 
 ### 7.3 `memory.update`
 
-- 创建新的 `memory_items` 行；
-- 新行的 `version_root_id` 继承旧版本的根 ID；
-- 新行继承旧版本的 `scope`、`category` 和 `kind`；
-- 新行的 `supersedes_id` 指向旧 ID；
-- 旧行状态改为 `superseded`；
-- 如果新版本没有提供 `valid_from`，默认使用事件的 `recorded_at`；
-- 如果旧版本没有 `valid_to`，将其设置为新版本 `valid_from`；
-- 默认查询只返回 `active` 版本；
-- 历史查询通过 `version_root_id` 或 `supersedes_id` 读取完整版本链；
-- 如果旧 ID 不存在，事件进入 pending 队列，等待目标事件同步到达。
+- 用 `payload.target_id` 指向单个旧版本；
+- 创建新 `memory_items` 行，`version_root_id` 继承旧链；
+- `supersedes_id` 由 `target_id` 派生；
+- 链内折叠时，被共同指向的旧版本变为 `superseded`；
+- 所有分叉头保持 `status=active`、`conflict=1`，HLC 最大者为 `is_preferred=1`；
+- 对已 `superseded` 版本的 update 视为分叉，不拒绝写入；
+- 默认 `current` 只返回 `is_preferred=1` 的分叉头，并在结果里附带其他分叉头 ID；
+- 如果目标不存在，事件进入 pending 队列，等待目标同步到达。
 
-版本链不是遗忘。旧版本仍然存在，只是不再作为当前事实生效。
+### 7.4 `memory.resolve`
 
-### 7.4 `memory.gistify`
+- `payload.target_ids` 指向同一链的多个分叉头；
+- 创建新的合并版本，`conflict=0`、`is_preferred=1`；
+- 所有被列出的分叉头变为 `superseded`；
+- `memory_history` 保留所有父版本和合并版本。
 
-- 目标行必须是 `active`、`superseded` 或 `archived`；
-- `category=personality` 不能被自动 gistify，只能通过显式人格卡压缩流程处理；
-- 写入或更新 `gist_text`；
-- 将 `fidelity` 从 `full` 降为 `summary` 或 `gist`；
-- 原始事件和原始正文继续保留在事件日志中；
-- 默认检索优先返回 `gist_text`，只有历史查询或明确要求详情时才读取原文；
-- 同步更新 FTS 中的 `gist_text`，保证梗概可以参与召回；
-- 不改变版本链，不创建新的事实版本。
+### 7.5 `memory.gistify`
 
-### 7.5 `memory.archive`
+- `payload.target_id` 指向目标记忆；
+- `payload.gist_text` 必须存在，写入 `gist_text`；
+- `fidelity` 从 `full` 降为 `summary` 或 `gist`；
+- FTS 的 `terms` 改为 gist 的分词，不再索引原文；
+- 所有 MCP 工具对 `fidelity != full` 只返回 `gist_text`；
+- 原文保留在本地事件审计中，但 MCP 不可达；
+- 人格卡不参与自动 gistify。
 
-- 将目标行状态改为 `archived`；
-- 设置 `archived_at`；
+### 7.6 `memory.restore`
+
+- 只由用户 CLI `steelhead restore <id>` 触发；
+- `fidelity` 恢复为 `full`；
+- 重新把原文分词写入 FTS；
+- 这是用户主动提醒模型，不是模型自己回忆出来。
+
+### 7.7 `memory.archive`
+
+- 将目标行状态改为 `archived`，设置 `archived_at`；
 - 从默认 FTS 检索中降权或排除；
 - 不删除原始事件；
-- 档案仍可通过历史查询或明确恢复操作访问；
-- `pinned=1` 或高重要性记忆默认不自动归档；
-- `category=personality` 永远不自动归档。
+- `pinned=1`、`category=personality` 和高重要性记忆不自动归档；
+- 管理事件写 `as_of` 和 `idempotency_key`；
+- 自动整合只在 `leader_device` 运行。
 
-### 7.6 `memory.forget`
+### 7.8 `memory.forget`
 
-- 目标行状态改为 `deleted`；
-- 从当前视图、全文索引和向量索引中移除；
-- 保留事件记录和 tombstone；
-- 查询默认排除 `deleted`；
-- 所有设备同步到 tombstone 后，才允许物理清理；
-- 物理清理后的状态为 `purged`。
+- `payload.granularity=chain`（默认）时，整条 `version_root_id` 下所有版本变为 `deleted`；
+- `granularity=version` 时只处理指定版本，需调用方显式传入；
+- 所有 `derived_from` 含被删来源的派生记忆标记为 `stale`，默认不召回，并进入重新生成队列；
+- 来源全部被删且无法重新生成的派生记忆一并 `deleted`；
+- 写入 tombstone，触发 `profile.md` 和人格卡重新生成；
+- 物理清理由 `memory.purge_request` / `memory.purge_ack` 完成，不直接改写其他设备文件。
 
-`memory.forget` 是用户的明确删除请求，不是普通的版本替代，也不是自然遗忘。
+purge 事件规则：
 
-### 7.7 `memory.reflect`
+- `memory.purge_request` 必须引用 forget 事件并列出受影响 `event_id`；
+- 各设备只改写自己文件中受影响事件的 `payload`，替换为存根；
+- 改写完成后清理本机索引/日志/备份正文，并写 `memory.purge_ack`；
+- 所有注册且未退役设备 ack 到齐后，状态变为 `purged`；
+- 设备注册/退役由 `device.register` / `device.retire` 维护。
 
-- 创建 `kind=reflection` 的新记忆；
-- 必须记录来源记忆 ID 列表；
-- 不自动替代原始记忆；
-- 反思本身也应遵守分级遗忘规则。
+### 7.9 `memory.reinforce`
 
-### 7.8 `diary.publish`
+- `memory_session_end` 写一条 `memory.reinforce`；
+- payload 包含本会话实际使用的 `item_id` 列表和 `as_of`；
+- `recall_count` 和 `last_recalled_at` 由该事件派生；
+- 不按每次 recall 写事件，避免日志膨胀。
 
-- 创建 `scope=diary` 的记忆；
-- `kind=diary`；
-- 由工作 profile 写入；
+### 7.10 `memory.reflect`
+
+- 创建 `kind=reflection` 或 `kind=commitment` 的派生记忆；
+- `payload.derived_from` 必填，缺失时拒绝写入；
+- 写入 `memory_derivations`；
+- 会话摘要的 `category=episodic`、`kind=reflection`、`tags` 含 `session_summary`，scope 为当前 profile 私有 scope；
+- 反思本身也遵守分级遗忘和 `stale` 规则。
+
+### 7.11 `diary.publish`
+
+- 创建 `scope=diary`、`category=project`、`kind=diary` 的记忆；
+- 由 work profile 写入本机事件文件；
+- 必须通过 R17 脱敏、字段白名单和 `visibility` 检查；
 - 聊天 profile 只读。
 
-### 7.9 版本链与分级遗忘规则
+### 7.12 状态与版本链折叠
 
-#### 版本链
+状态：
 
-```text
-memory.create(v1)
-  -> status=active, version_root_id=v1
+- `active`：当前有效；分叉头可带 `conflict=1`；
+- `superseded`：已被替代；
+- `archived`：自然衰减；
+- `stale`：来源变化，待重新生成；
+- `deleted`：用户明确遗忘；
+- `purged`：正文已从受管副本清除。
 
-memory.update(v2, target=v1)
-  -> v1.status=superseded
-  -> v2.status=active, version_root_id=v1, supersedes_id=v1
-```
-
-默认检索：
-
-- `current` 只使用 `active`；
-- `timeline` 可以使用所有版本；
-- `semantic` 默认不返回 `superseded`；
-- 用户明确要求“以前”或“变化过程”时，才展开版本链。
-
-#### 分级遗忘
-
-推荐状态机：
+折叠函数必须满足：
 
 ```text
-active
-  ├── 新版本出现 -> superseded
-  ├── 自然衰减 -> archived
-  └── 用户明确遗忘 -> deleted
-
-deleted
-  └── 全设备同步并确认 -> purged
+给定同一链内的事件集合，按 HLC 排序后折叠，
+输出与到达顺序无关的 memory_items 状态。
 ```
 
-默认策略：
-
-- `active`：正常召回；
-- `superseded`：历史查询可见，默认上下文不可见；
-- `archived`：低权重或默认不召回，只能通过历史/明确检索访问；
-- `deleted`：默认不可见，仅审计可见；
-- `purged`：物理清理，不可恢复。
-
-`fidelity` 的演进：
-
-```text
-full -> summary -> gist
-```
-
-- `full`：保留完整正文；
-- `summary`：保留事件摘要；
-- `gist`：只保留模糊梗概。
-
-调整衰减时应满足：
-
-- 高重要性衰减慢；
-- 情绪强度高的记忆衰减慢；
-- 被反复召回的记忆权重上升；
-- `pinned=1` 不自动归档；
-- 事实和偏好使用更长半衰期；
-- 事件和短期状态使用较短半衰期；
-- 衰减规则必须可解释、可配置、可重建，不使用随机失忆。
-
-禁止假遗忘：
-
-- 不允许数据仍在默认检索中，却对用户声称“完全不记得”；
-- 如果只剩摘要或梗概，应明确说“我只记得大概”；
-- 如果用户要求精确回忆，应通过历史查询或明确检索获取，而不是编造；
-- 如果用户要求遗忘，应执行 `memory.forget`，而不是在提示词里假装忘记。
+增量应用遇到 HLC 小于链内最大值的事件时，删除该链的物化行并按 HLC 重放整条链。全量重建和增量应用共用同一个折叠函数。
 
 ## 8. 多设备同步
 
@@ -636,48 +726,77 @@ HLC 使用 UTC 物理时间和逻辑计数器：
 - 不同步 `index/`；
 - 合并后重建本地索引。
 
-### 8.5 合并流程
+### 8.5 合并流程与局部重放
 
 ```text
 扫描所有 events/**/*.jsonl
   -> 只应用以换行结尾的完整行
-  -> 逐行解析
+  -> 逐行解析并校验 scope × category
   -> event_id 去重
+  -> 派生 chain_key
   -> 收集未应用事件
-  -> 按 HLC 排序
-  -> 依赖满足后应用
+  -> 按 chain_key 分组
+  -> 每条链按 HLC 局部重放
   -> 更新 event_files 游标
 ```
 
-如果两个不同内容的行使用同一个 `event_id`，视为数据完整性问题：
+规则：
 
-- 不覆盖；
-- 写入 quarantine；
-- 在 `steelhead doctor` 中报告；
-- 阻止静默合并。
+- 不以 `last_applied_hlc` 作为全局游标；
+- 已应用判定只看 `events.event_id`；
+- 新事件 HLC 大于该链当前 `chain_max_hlc` 时增量应用；
+- 否则删除该链物化行，按 HLC 重放整条链；
+- 跨链影响（派生级联）在链重放后，对受影响的派生记忆再执行一次标记；
+- 增量结果必须与按 HLC 全量重建逐行相等。
+
+如果两个不同内容的行使用同一个 `event_id`，视为数据完整性问题：不覆盖，写入 `quarantine/`，由 `doctor` 报告。
 
 ### 8.6 并发修改
 
-同一记忆在两个设备上被修改时：
+同一链中出现多个 `memory.update` 指向同一 `target_id` 时：
 
-- 两个更新都保留；
-- 两者都指向同一个旧 ID；
-- 标记为 `conflicted`；
-- `current` 查询默认返回最新 HLC 版本，同时附带冲突提示；
-- 用户可以通过管理工具选择保留版本或生成新的合并版本。
+- 被共同指向的旧版本为 `superseded`；
+- 所有分叉头 `status=active`、`conflict=1`；
+- HLC 最大的分叉头 `is_preferred=1`；
+- `current` 和启动包只返回 preferred 头，并附带其他分叉 ID；
+- `memory_history` 返回所有分叉；
+- 用户执行 `memory.resolve(target_ids, text)` 合并，所有父分叉变为 `superseded`，新版本 `conflict=0`。
 
-单用户场景下冲突不常见，但不能静默丢失数据。
+最终状态由链内事件集合决定，与同步到达顺序无关。
 
-### 8.7 删除与同步
+### 8.7 删除、purge 与设备确认
 
-只有用户明确要求遗忘时才写入 tombstone。
+- `memory.forget` 默认作用于整条版本链，并级联标记派生记忆；
+- `memory.forget` 只产生 tombstone，不直接删除其他设备文件；
+- 用户执行 `steelhead purge <forget_event_id>` 后写 `memory.purge_request`；
+- 每台注册设备把本机写过的受影响事件 `payload` 改写为脱敏存根，清理本机索引/日志/备份正文，再写 `memory.purge_ack`；
+- 所有注册且未退役设备 ack 到齐后，状态变为 `purged`；
+- 仍未 ack 的设备由 `doctor` 报告。
 
-- `superseded` 和 `archived` 都会保留原始事件，不需要 tombstone；
-- 所有设备同步到 tombstone 后，检索立即排除该记忆；
-- 物理清理必须显式执行；
-- 清理前提示：这是不可逆操作，会影响所有同步设备；
-- 清理完成后状态为 `purged`，原事件从所有同步副本中移除；
-- 不允许用假遗忘代替 `memory.forget`。
+Steelhead 只保证在受管副本中清除正文。Git 历史、Syncthing `.stversions/` 和用户离线备份需要用户自行处理。
+
+### 8.8 设备身份与 `device_seq`
+
+- 新设备首次启动写 `device.register`；
+- 停用设备写 `device.retire`，之后其文件只读，不再参与 purge 确认；
+- `device_seq` 从本设备事件文件最后一条完整行恢复，不单独持久化；
+- 恢复时默认生成新 `device_id`；
+- 只有 `steelhead restore --reuse-device-id` 且用户确认旧设备已停用时才复用原 ID；
+- 复用原 ID 时，`device_seq` 从该设备已有事件文件最大值 + 1 继续；
+- 启动检查发现本设备文件中有本进程未写过的更大 `device_seq`，拒绝写入并报告。
+
+### 8.9 整合 leader
+
+自动整合只在一台设备运行：
+
+```toml
+[consolidation]
+leader_device = "windows-desktop"
+schedule = "daily"
+```
+
+非 leader 不运行自动整合。leader 退役后，`doctor` 提示重新指定。`memory.archive` 和 `memory.gistify` 使用幂等键，折叠时同键重复事件只取 HLC 最小的一条。
+
 ## 9. MCP Server 设计
 
 ### 9.1 Profile
@@ -687,6 +806,8 @@ HLC 使用 UTC 物理时间和逻辑计数器：
 ```text
 steelhead-mcp --profile chat
 steelhead-mcp --profile work
+steelhead-mcp --profile chat --maintenance
+steelhead-mcp --profile work --maintenance
 ```
 
 Profile 决定工具白名单，不依赖模型自觉遵守。
@@ -694,7 +815,7 @@ Profile 决定工具白名单，不依赖模型自觉遵守。
 | 能力 | chat profile | work profile |
 |---|---|---|
 | 读取 `core` | 是 | 是 |
-| 写入 `core` | 受控 | 受控 |
+| 写入 `core` | 仅 personality / skill preference，需确认和 review | 同左，另需脱敏和 200 字限制 |
 | 读取 `chat` | 是 | 否 |
 | 写入 `chat` | 是 | 否 |
 | 读取 `work` | 否 | 是 |
@@ -702,36 +823,46 @@ Profile 决定工具白名单，不依赖模型自觉遵守。
 | 读取 `diary` | 是，只读 | 是 |
 | 写入 `diary` | 否 | 是 |
 
+写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `pending_review=1`，在 review 延迟内不进入启动包。
+
 ### 9.2 工具列表
 
-V1 保留最小工具集：
+所有读写工具携带 `session_id`：
 
 ```text
 memory_session_start(profile, first_message?, budget_tokens?)
-memory_remember(scope, category, kind, text, occurred_at?, valid_from?, time_precision?, tags?, importance?, emotional_salience?, pinned?, source?)
-memory_recall(query, scope?, category?, time_range?, mode?, include_archived?, limit?)
-memory_timeline(from?, to?, scope?, category?, limit?)
-memory_history(id)
-memory_update(id, patch)
-memory_forget(id, reason?)
-memory_profile()
-diary_read(query?, project?, from?, to?, limit?)
-diary_publish(project, date, title, summary, decisions?, blockers?, next_steps?)
-memory_session_end(summary?, open_loops?)
+memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
+                tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
+                user_confirmed?, confirmation_message_id?)
+memory_recall(session_id, query, scope?, category?, time_range?, mode?, include_archived?, limit?)
+memory_timeline(session_id, from?, to?, scope?, category?, limit?)
+memory_history(session_id, id)
+memory_update(session_id, id, patch)
+memory_resolve(session_id, target_ids, text, source)
+memory_forget(session_id, id, granularity?, reason?)
+memory_restore(session_id, id)
+memory_profile(session_id)
+memory_session_end(session_id, summary?, open_loops?, used_ids?)
+diary_read(session_id, query?, project?, from?, to?, limit?)
+diary_publish(session_id, project, date, title, summary, decisions?, blockers?, next_steps?, visibility?)
+```
+
+维护模式额外暴露：
+
+```text
+maintenance_next_task(session_id)
+maintenance_submit(session_id, task_id, result)
 ```
 
 说明：
 
-- `scope` 仍由 profile 做权限校验；
-- `memory_session_start` 必须先加载 `category=personality`，再加载其他类别；
-- 没有完成 `memory_session_start` 时，`memory_recall` 必须自动启动会话或返回 `SESSION_NOT_STARTED`；
-- `memory_remember` 和 `memory_recall` 都必须显式处理 `category`；
-- `diary_read` 只存在 chat profile；
-- `diary_publish` 只存在 work profile；
-- `memory_history` 返回同一 `version_root_id` 下的完整版本链；
-- `memory_recall` 默认不返回 `archived`，`include_archived=true` 时才进入低权重候选；
-- `memory_forget` 只用于用户明确遗忘，不允许被普通更新调用；
-- `memory_profile` 返回压缩后的 personality card 和关系摘要，不返回全量人格条目；
+- `scope × category` 非法时返回 `INVALID_SCOPE_FOR_CATEGORY`；
+- 没有 `session_id` 时自动启动会话，并在结果中附 `session_bootstrap`；
+- `fidelity != full` 的记忆只返回 `gist_text`；
+- `memory_forget` 默认删除整条版本链，并级联派生记忆；
+- `memory_purge` 只通过本地 CLI 执行；
+- `memory_history` 返回完整版本链和分叉；
+- `memory_recall` 默认不返回 `archived`；
 - 不提供 `sql_query`、`read_file`、`shell`。
 
 ### 9.3 返回格式
@@ -747,137 +878,94 @@ memory_session_end(summary?, open_loops?)
       "text": "用户提到最近很累",
       "occurred_at": "2026-12-07T00:00:00+08:00",
       "recorded_at": "2026-12-08T10:00:00+08:00",
-      "time_precision": "day",
-      "confidence": 0.9,
-      "importance": 0.7,
       "version_root_id": "0190...",
       "supersedes_id": null,
       "fidelity": "full",
+      "conflict": false,
+      "is_preferred": true,
       "retention_score": 0.78,
       "score": 0.82,
-      "why": "内容相似 + 最近发生 + 重要",
-      "source": {
-        "client": "chat",
-        "conversation_id": "conv_001"
-      },
-      "archived": false,
-      "conflict": false
+      "why": "关键词命中 + 最近发生 + 重要",
+      "source": {"client": "chat", "conversation_id": "conv_001"}
     }
   ],
   "next_cursor": null
 }
 ```
 
-返回结果必须带有：
+返回结果必须带来源、时间、置信度、召回原因、版本链位置、分叉状态、记忆分辨率和归档状态。
 
-- 来源；
-- 时间；
-- 置信度；
-- 召回原因；
-- 是否冲突；
-- 版本链位置；
-- 记忆分辨率；
-- 是否已归档。
+如果 `fidelity != full`，返回 `text` 字段只能是 `gist_text`，不得返回原文。`include_archived` 和历史查询也不能突破这个限制。
 
-### 9.4 `recall` 模式路由
+### 9.4 检索模式路由
 
-`mode=auto` 时使用简单规则：
+V1：
 
-- 如果是明确时间查询：走 `timeline` 或 `narrative`；
-- 如果包含“现在”“目前”“还喜欢吗”：走 `current`；
-- 其他情况：走 `semantic`，并可选时间过滤。
+- 明确时间查询：`timeline` 或 `narrative`；
+- “现在/目前/还喜欢吗”：`current`；
+- 其他：`keyword`；
+- `mode=semantic` 未启用向量时返回 `MODE_UNAVAILABLE`；
+- `mode=auto` 在 V1 路由到 `keyword`，并在 `why` 中注明。
 
-不要让模型自己决定 scope，scope 由 profile 和服务端权限决定。
+服务端负责 scope、category、状态和时间过滤，模型不能自己决定 scope。
 
-### 9.5 `memory_session_start` 与人格优先加载
+### 9.5 会话启动、人格优先与维护模式
 
-新会话的第一次记忆读取必须由服务端确定性组装，不能让模型自己决定先加载什么。
+会话由 `session_id` 标识，不由进程标识。`memory_session_start` 返回 `session_id`；闲置超过 `session.idle_timeout_minutes`（默认 120）后失效。
 
-```text
-memory_session_start(profile, first_message?, budget_tokens?)
-  1. 创建临时 session_id
-  2. 先加载 category=personality
-  3. 再加载 relationship 摘要
-  4. 加载上次会话摘要
-  5. 加载最近 7 到 14 天 episodic
-  6. 加载当前 commitments / open loops
-  7. 如果提供 first_message：
-       - 根据任务意图加载少量 skill
-       - 根据主题加载少量 expert
-  8. 只有明确提到项目时才加载 project / diary
-  9. 按 version_root_id 去重，只保留 active
- 10. 用 gist_text 替代过长正文
- 11. 按 budget_tokens 装入上下文
-```
+未携带或无效 `session_id` 时，服务端先执行一次完整启动，把启动包放在本次结果的 `session_bootstrap` 字段中，再返回原请求。选择自动启动而不是报错，因为报错依赖模型理解并重试。
 
-加载顺序是强制的：
+启动顺序：
 
 ```text
 personality
-  -> relationship
-  -> last_session_summary
-  -> recent episodic
+  -> profile 专属摘要
+  -> 上次会话摘要
+  -> 最近 episodic
   -> commitments
   -> skill / expert
   -> project / diary
 ```
 
+profile 配方：
+
+| 层 | chat profile | work profile | 预算 |
+|---|---|---|---:|
+| 1 | personality | personality（工作相关分段） | 600 |
+| 2 | relationship 摘要 | 当前活跃项目状态 | 250 / 400 |
+| 3 | 上次 chat 会话摘要 | 上次 work 会话摘要 | 350 |
+| 4 | 最近 chat episodic | 最近 work episodic 与开放任务 | 500 |
+| 5 | chat 开放事项 | work 开放事项 | 250 |
+| 6 | 触发的 skill / expert | 触发的 skill / expert | 400 |
+| 7 | 明确提到项目时的 diary | 明确提到的项目详情 | 400 |
+
 人格记忆规则：
 
-- `category=personality` 必须在其他类别之前读取；
-- 人格记忆预算先扣除，其他类别不能挤占；
-- 人格记忆上限建议 600 tokens；
-- 超过上限时使用压缩后的 `personality_card`，不加载全部人格条目；
-- 找不到人格记忆时返回 `personality_missing=true`，不能静默跳过；
-- 人格记忆必须来自 `core` scope，并且默认 `pinned=1`。
+- personality 必须先加载，预算先扣除；
+- 人格卡上限 600 tokens；超限使用压缩人格卡；
+- 人格卡不存在时加载证据并截断，返回 `personality_card_missing=true`；
+- token 计数固定：中文按 1 字约 1 token，其他按 `len(text) / 4`。
 
-建议预算：
+维护模式：
 
-| 内容 | 预算 |
-|---|---:|
-| personality | 600 |
-| relationship 摘要 | 250 |
-| 上次会话摘要 | 350 |
-| 最近 episodic | 500 |
-| commitments / open loops | 250 |
-| skill / expert | 400 |
-| project / diary | 400 |
+- 只在 `--maintenance` 下暴露 `maintenance_next_task` / `maintenance_submit`；
+- 客户端模型生成 gist、反思、人格卡，服务端校验长度、`derived_from` 和 scope；
+- 普通会话不暴露维护工具；
+- 关闭网络时服务端仍可用，维护任务等待客户端执行。
 
-分项预算只是上限，不要求全部用满；最终仍受总 `budget_tokens` 限制，超出时按加载优先级裁剪。
-
-返回结构示例：
-
-```json
-{
-  "session_id": "s_20261208_001",
-  "used_tokens": 1840,
-  "budget_tokens": 2500,
-  "personality_loaded": true,
-  "sections": {
-    "personality": "用户偏好直接、简洁、有上下文的回答……",
-    "relationship": "关系稳定，最近主要讨论工作和独立项目……",
-    "last_session": "上次讨论了转岗想法，尚未决定……",
-    "recent_episodic": [],
-    "commitments": [],
-    "skill": [],
-    "expert": [],
-    "project_diary": []
-  },
-  "loaded_ids": ["mem_001", "mem_002"],
-  "omitted_count": 27
-}
-```
-
-`memory_session_end` 只写入会话摘要、承诺和开放事项，不把完整聊天记录自动写入长期记忆。
+`memory_session_end` 写会话摘要、开放事项和 `memory.reinforce`，不把完整聊天记录写入长期记忆。
 
 ## 10. 时间处理实现
 
 ### 10.1 存储规范
 
-- 数据库内部统一使用 UTC 存储 `recorded_at`；
-- `occurred_at`、`valid_from`、`valid_to` 使用 RFC3339，并保留时区偏移；
-- 展示时按用户时区转换；
-- 时间比较统一转成 UTC。
+- 事件 payload 保留原始 RFC3339 字符串，用于展示和审计；
+- `memory_items` 为每个时间字段增加 UTC 毫秒排序列：`occurred_ms`、`recorded_ms`、`valid_from_ms`、`valid_to_ms`；
+- `sort_ms = COALESCE(occurred_ms, recorded_ms)`；
+- 所有 SQL 比较和排序只使用 `*_ms` 列；
+- 低精度时间（`month`、`season`、`year`）的 `occurred_ms` 取区间起点，`occurred_end_ms` 取区间终点；
+- 时间范围查询按区间重叠判断；
+- `time_precision=unknown` 时 `occurred_ms` 为 NULL，`sort_ms` 回落到 `recorded_ms`，结果标注“时间未知，按记录时间排序”。
 
 ### 10.2 相对时间解析
 
@@ -900,66 +988,54 @@ personality
 }
 ```
 
-无法可靠解析时：
-
-- 不猜测具体日期；
-- 设置 `time_precision=unknown`；
-- 保留 `time_phrase`；
-- 允许用户后续修正。
+无法可靠解析时不猜测具体日期；设置 `time_precision=unknown`，保留 `time_phrase`，允许用户修正。
 
 ### 10.3 当前事实查询
 
 ```sql
 SELECT *
 FROM memory_items
-WHERE scope = ?
+WHERE scope IN (/* profile 可读 scope */)
+  AND category = :category
   AND status = 'active'
-  AND (valid_to IS NULL OR valid_to > ?)
-ORDER BY
-  COALESCE(occurred_at, recorded_at) DESC,
-  hlc DESC;
+  AND is_preferred = 1
+  AND pending_review = 0
+  AND (valid_to_ms IS NULL OR valid_to_ms > :now_ms)
+ORDER BY sort_ms DESC, hlc DESC;
 ```
 
-同一 `canonical_key` 出现多个有效版本时，返回冲突标记。
+同一 `version_root_id` 存在多个 active 分叉头时，返回 `conflict=true` 和其他分叉 ID。
 
 ### 10.4 新近度权重
 
 新近度只用于“现在相关”的查询，不用于历史回顾：
 
 - `current`：可以使用新近度；
-- `semantic`：可以轻量使用新近度；
+- `keyword`：可以轻量使用新近度；
 - `timeline`：按时间排序，不用新近度覆盖顺序；
 - `narrative`：按时间窗口，不用新近度过滤。
 
-### 10.5 分级遗忘与召回
+`recency = exp(-age_days / 30)`，`age_days` 使用 `sort_ms` 计算。
 
-推荐将自然遗忘实现为可重建的派生计算，而不是随机删除。
+### 10.5 分级遗忘、召回与整合
 
-一个可用的初始评分：
-
-```text
-retention_score = clamp(
-  0.40 * importance
-+ 0.20 * emotional_salience
-+ 0.20 * exp(-age_days / half_life_days)
-+ 0.20 * min(1, recall_count / 10),
-  0, 1)
-```
+`retention_score` 的 `age_days` 使用整合任务的 `as_of` 时间，不依赖重建时刻。管理事件写入 `as_of` 和 `idempotency_key`。
 
 规则：
 
-- `pinned=1` 不自动归档；
-- `category=personality` 不参与自动衰减；
+- `pinned=1`、`category=personality` 不自动衰减；
 - `fact` 和 `preference` 使用较长半衰期；
 - `event` 使用中等半衰期；
 - `state` 使用很短半衰期；
-- 高 `emotional_salience` 的记忆衰减更慢；
-- 每次召回更新本机 `last_recalled_at` 和 `recall_count`，用于增加短期权重；
-- 低于归档阈值时写入 `memory.archive`；
-- 需要降低分辨率时写入 `memory.gistify`，将 `fidelity` 从 `full` 推进到 `summary` 或 `gist`；
-- 默认 `recall` 只检索 `active`，历史查询和 `include_archived=true` 才访问 `archived`；
-- `archived` 不是 `deleted`，原始事件仍然存在；
-- 显式恢复或重新置顶时写入新的管理事件，而不是直接修改历史。
+- 高 `emotional_salience` 衰减更慢；
+- `memory.reinforce` 在会话结束时更新召回统计；
+- 低于归档阈值时写 `memory.archive`；
+- 需要降低分辨率时写 `memory.gistify`；
+- 自动整合只由 `leader_device` 执行；
+- `memory.archive` / `memory.gistify` 同幂等键重复时只取 HLC 最小事件；
+- `archived`、`stale`、`deleted`、`purged` 默认都不召回；
+- `fidelity != full` 的 MCP 返回只含 `gist_text`；
+- 用户通过 `steelhead show --raw` 查看原文，通过 `steelhead restore` 恢复分辨率。
 
 禁止假遗忘：
 
@@ -969,36 +1045,50 @@ retention_score = clamp(
 
 ## 11. 中文全文检索
 
-### 11.1 分词
+### 11.1 分词与索引
 
 写入时：
 
 ```python
-search_terms = " ".join(jieba.cut_for_search(text))
+terms = " ".join(jieba.cut_for_search(text if fidelity == "full" else gist_text))
+tag_terms = " ".join(jieba.cut_for_search(" ".join(tags)))
 ```
 
-查询时使用同样的分词方式。
+FTS 只索引 `terms` 和 `tag_terms`，原文 `text` 不进入 FTS。
 
-### 11.2 FTS 查询
+jieba 加载 `$STEELHEAD_HOME/dict.txt`。词典变更后写入 `meta.fts_dict_hash`，提示执行 `steelhead index rebuild --fts-only`。
 
-```sql
-SELECT item_id
-FROM memory_fts
-WHERE memory_fts MATCH ?
-LIMIT ?;
+### 11.2 安全查询构造
+
+不接受原始 MATCH 表达式。查询文本由服务端处理：
+
+1. jieba 分词；
+2. 去除停用词和单字符标点；
+3. 每个词转义内部双引号后整体加双引号；
+4. 用 `OR` 连接；
+5. 最多 16 个词，超出时保留 IDF 较高的词；
+6. 按 `bm25(memory_fts)` 排序。
+
+示例：
+
+```text
+用户输入：学习 Rust
+FTS 表达式："学习" OR "Rust"
 ```
-
-`memory_fts` 中的 `tags` 也做空格连接，便于按标签召回。
 
 ### 11.3 降级策略
 
-- 查询很短时，FTS 无结果可回退到 `LIKE`；
-- 分词失败不应阻止记忆写入；
-- `search_terms` 写入失败时，至少保留原文可检索字段。
+- 查询全部为单字或分词为空时，回退到 `memory_items.text` 的 `LIKE`；
+- `LIKE` 使用参数绑定，并转义 `%` 和 `_`；
+- 回退只在已按 scope、category、状态过滤后的结果集上执行；
+- 查询 `" OR 1 -- *` 不报错，按普通词处理或返回空；
+- `fidelity != full` 时 LIKE 也不能搜原文，只能搜 `gist_text`。
 
 ## 12. 可选向量层
 
-V1 不启用向量。需要时再增加：
+V1 不启用向量，检索模式为 `keyword`。`mode=semantic` 在 V1 返回 `MODE_UNAVAILABLE`，`mode=auto` 路由到 `keyword`。
+
+V2 需要时再增加：
 
 - `sqlite-vec` 虚拟表，或
 - `memory_items.embedding BLOB` + 应用层余弦相似度。
@@ -1011,6 +1101,8 @@ V1 不启用向量。需要时再增加：
 - 记录 embedding 模型版本；
 - 模型变更后支持重建索引；
 - 向量索引是派生数据，可删除重建。
+
+V1 的打分权重来自 `[ranking]` 配置，不使用未定义的 `relationship_proximity`。
 
 推荐检索顺序：
 
@@ -1056,15 +1148,20 @@ sensitivity: normal
 
 ### 13.2 发布流程
 
+保留两个入口，共用同一条校验管线：
+
+- MCP `diary_publish(...)`：结构化参数，`visibility` 由参数提供，默认 `chat`；
+- CLI `steelhead diary publish <file>`：读取 frontmatter 后转成同一结构。
+
 ```text
-读取日记
-  -> 解析 frontmatter
-  -> 校验必填字段
-  -> 检查 visibility == chat
-  -> 脱敏
+结构化输入或日记文件
+  -> 解析/校验必填字段
+  -> 检查 visibility
+  -> R17 脱敏（值模式 + 结构模式）
   -> 只保留白名单字段
+  -> 检查删除比例是否超过 50%
   -> 生成 diary.publish 事件
-  -> 写入 work profile 的事件日志
+  -> 以 work profile 身份写入本机事件文件
 ```
 
 白名单字段：
@@ -1083,16 +1180,24 @@ sensitivity: normal
 - 代码块；
 - diff；
 - 完整文件路径；
-- 账号、token、密钥；
+- 真实密钥值；
 - 客户敏感信息；
 - 原始聊天记录。
+
+R17 脱敏规则：
+
+- 值模式替换：常见密钥前缀、JWT、PEM、邮箱、手机号、内网 IP，以及高熵 `key=value`；
+- 结构模式删除：代码块、diff、绝对路径；
+- 字段名只用于上下文判断，不单独触发替换；
+- 内置默认规则 + 用户自定义词表；
+- 脱敏后正文删除超过 50% 时拒绝发布。
 
 ### 13.3 聊天侧读取
 
 聊天 profile 只暴露：
 
 ```text
-diary_read(query?, project?, from?, to?, limit?)
+diary_read(session_id, query?, project?, from?, to?, limit?)
 ```
 
 返回内容标注：
@@ -1141,10 +1246,35 @@ sqlite_busy_timeout_ms = 5000
 fts_enabled = true
 
 [session]
+idle_timeout_minutes = 120
 budget_tokens = 2500
 personality_max_tokens = 600
 max_items = 15
 recent_episodic_days = 7
+core_review_delay_hours = 24
+
+[session.chat]
+budget_tokens = 2500
+recent_episodic_days = 7
+
+[session.work]
+budget_tokens = 2700
+recent_episodic_days = 14
+
+[consolidation]
+leader_device = "windows-desktop"
+schedule = "daily"
+
+[ranking]
+fts = 0.55
+recency = 0.20
+importance = 0.15
+retention = 0.10
+recency_half_life_days = 30
+
+[fts]
+dict_path = "~/Steelhead/dict.txt"
+max_query_terms = 16
 
 [sync]
 method = "syncthing"
@@ -1155,12 +1285,8 @@ enabled = false
 model = "bge-m3"
 
 [redaction]
-patterns = [
-  "api[_-]?key",
-  "token",
-  "password",
-  "secret"
-]
+custom_terms = []
+value_patterns = ["sk-", "ghp_", "xox[bp]-", "AKIA", "JWT", "PEM"]
 ```
 
 MCP 客户端示例：
@@ -1175,17 +1301,16 @@ MCP 客户端示例：
     "steelhead-work": {
       "command": "steelhead-mcp",
       "args": ["--profile", "work"]
+    },
+    "steelhead-chat-maintenance": {
+      "command": "steelhead-mcp",
+      "args": ["--profile", "chat", "--maintenance"]
     }
   }
 }
 ```
 
-本地优先，不默认监听公网。需要远程访问时：
-
-- 绑定 `127.0.0.1`；
-- 使用 Tailscale 或 SSH 隧道；
-- 使用 bearer token；
-- 不暴露通用管理接口。
+本地优先，不默认监听公网。需要远程访问时绑定 `127.0.0.1`，使用 Tailscale/SSH 隧道和 bearer token，不暴露通用管理接口。
 
 ## 15. 可靠性设计
 
@@ -1194,13 +1319,14 @@ MCP 客户端示例：
 启动时执行：
 
 1. 检查数据目录和权限；
-2. 读取 `device.json`；
-3. 打开 SQLite；
-4. 检查 schema 版本；
-5. 扫描事件日志；
-6. 应用未处理事件；
-7. 检查索引一致性；
-8. 报告冲突、损坏文件、待处理事件。
+2. 读取 `device.json`，必要时写 `device.register`；
+3. 从本设备事件文件最后一条完整行恢复 `device_seq`；
+4. 检测本设备文件中是否存在未由本进程写入且更大的 `device_seq`；
+5. 打开 SQLite，检查 schema 版本；
+6. 扫描事件日志并校验 scope × category；
+7. 对未应用事件执行版本链局部重放；
+8. 检查 `fts_dict_hash`，必要时提示 FTS 重建；
+9. 报告冲突、损坏文件、quarantine、purge 待确认和 `stale` 派生记忆。
 
 ### 15.2 崩溃安全
 
@@ -1209,11 +1335,9 @@ MCP 客户端示例：
 - SQLite 使用 WAL；
 - 写事务尽量短；
 - 事件先落盘，再更新索引；
-- 索引更新失败可在下次启动重放。
+- 索引更新失败可在下次启动按链重放。
 
 ### 15.3 重建索引
-
-提供命令：
 
 ```text
 steelhead index rebuild
@@ -1223,16 +1347,15 @@ steelhead index rebuild
 
 1. 获取写锁；
 2. 创建临时 SQLite；
-3. 读取全部事件并按 HLC 排序；
-4. 重建 `memory_items`、`memory_fts`、关系表；
-5. 校验计数；
-6. 原子替换旧索引。
+3. 读取全部事件；
+4. 按 `chain_key` 分组，每条链按 HLC 排序并折叠；
+5. 重建 `memory_items`、`memory_fts`、`memory_derivations`、`devices`、`purge_acks`；
+6. 校验计数和链状态；
+7. 原子替换旧索引。
 
-重建后查询结果应与重建前一致。
+增量应用与全量重建必须共用同一个折叠函数，结果逐行相等。
 
 ### 15.4 数据完整性检查
-
-命令：
 
 ```text
 steelhead doctor
@@ -1242,18 +1365,24 @@ steelhead doctor
 
 - 重复 `event_id`；
 - 重复 `(device_id, device_seq)`；
-- 缺失的 `supersedes_id` 目标；
-- 孤立链接；
+- 非法 scope × category；
+- 缺失的 `target_id` / `target_ids` / `supersedes_id` 目标；
+- 同一 `canonical_key` 的活跃冲突；
+- `conflict=1` 但 `is_preferred` 不唯一；
+- 孤立 `memory_derivations`；
+- `stale` 派生记忆的待生成队列；
+- FTS 中是否残留 `fidelity != full` 的原文；
 - 索引事件数与日志事件数是否一致；
-- 同一 `canonical_key` 的冲突；
-- 损坏的 JSON 行；
-- 未同步的事件文件。
+- 损坏 JSON 和 quarantine 行；
+- 未同步事件文件；
+- purge 待确认设备；
+- 本设备 `device_seq` 异常。
 
 ### 15.5 备份与恢复
 
 备份：
 
-- 只备份 `events/`、`config.toml`、`device.json`；
+- 只备份 `events/`、`config.toml` 和 `device.json`；
 - 索引不需要备份；
 - 每日至少一次增量同步；
 - 重要变更前创建快照。
@@ -1261,125 +1390,128 @@ steelhead doctor
 恢复：
 
 1. 恢复事件目录和配置；
-2. 重新生成 `device.json` 或恢复原设备身份；
-3. 执行 `index rebuild`；
-4. 运行 `doctor`。
+2. 默认生成新的 `device_id` 并写 `device.register`；
+3. 只有 `steelhead restore --reuse-device-id` 且确认旧设备停用时才复用原 ID；
+4. 执行 `index rebuild`；
+5. 运行 `doctor`。
+
+Steelhead 只能管理自己的数据目录。Git 历史、Syncthing `.stversions/` 和用户离线备份需要用户自行清理。
 
 ## 16. 测试计划
 
 ### 16.1 单元测试
 
-- 时间解析；
-- HLC 比较和推进；
-- 事件 schema 校验；
-- scope 权限；
-- category 枚举和 personality 约束；
-- jieba 分词与 FTS 查询；
-- 脱敏规则；
-- 版本链根 ID、`supersedes_id` 和版本遍历；
-- `retention_score` 衰减和归档阈值；
-- `fidelity` 从 `full` 到 `summary` 再到 `gist` 的转换。
+- 时间解析；HLC 比较和推进；
+- 事件 schema、scope × category 矩阵、personality 约束；
+- 非法 scope × category 事件进入 quarantine；
+- 时间字段 `*_ms` 排序、时区混合、低精度区间重叠；
+- 版本链折叠：create / update / archive / forget / resolve；
+- 乱序增量应用与全量重建结果逐行相等（性质测试）；
+- FTS 特殊字符不报错，单字回退 LIKE；
+- 值模式脱敏命中，正常“token 预算”文本不误伤；
+- `retention_score` 的 `as_of` 基准和幂等键；
+- `fidelity` 从 `full` 到 `summary` 再到 `gist` 的转换；
+- `canonical_key` 重复检测。
 
 ### 16.2 集成测试
 
 - `memory_remember` 到 SQLite 的完整写入；
 - `memory_session_start` 首次加载必须先返回 personality；
-- `skill` 和 `expert` 不会进入无任务、无主题的新会话默认上下文；
-- `memory_recall` 支持按 category 过滤；
-- `memory_recall` 的四种模式；
+- 未调用 session_start 直接 recall：返回包含 `session_bootstrap`，且 personality 在前；
+- session_id 超时后重新启动会话；
+- chat / work 启动包按 profile 隔离；
+- `skill` / `expert` 不进入无任务、无主题的新会话默认上下文；
+- `memory_recall` 支持 category 和状态过滤；
+- `mode=semantic` 返回 `MODE_UNAVAILABLE`，`mode=auto` 路由到 `keyword`；
 - `memory_update` 后旧版本失效；
-- `memory_history` 能按 `version_root_id` 返回完整版本链；
-- `memory.gistify` 后默认召回使用摘要，但历史仍可读取原文；
-- `memory.archive` 后默认不可见，`include_archived=true` 可低权重召回；
-- `memory_forget` 后检索不可见，且不会被假遗忘路径绕过；
+- 两个并发 update 形成分叉，`current` 返回 preferred 并提示 conflict；
+- `memory.resolve` 后只返回合并版本；
+- `memory_history` 返回完整版本链和分叉；
+- gistify 后任何 MCP 返回不含 canary，FTS 搜不到原文；
+- `steelhead show --raw` 能显示原文；
+- forget 级联：历史版本、反思、`profile.md` 不含 canary；
+- archive 后默认不可见，`include_archived=true` 只返回 gist；
+- forget 后检索不可见，且不会被假遗忘路径绕过；
+- work 写 core 的组合限制和 review 延迟；
 - `diary_publish` 后 chat 只能读，不能写；
 - 删除索引后重建结果一致。
 
 ### 16.3 多设备测试
 
-模拟两台设备：
-
-1. 设备 A 离线写入；
-2. 设备 B 离线写入；
-3. 同步事件目录；
-4. 两边重建索引；
-5. 验证事件数量、顺序和内容一致；
-6. 模拟时钟偏移；
-7. 模拟同一 `canonical_key` 的并发更新；
-8. 验证冲突被报告而不是静默丢失；
-9. 验证 `superseded` 和 `archived` 事件在两端得到一致结果；
-10. 验证 `deleted` 只在明确遗忘后出现，且 `purged` 需要单独确认。
+1. 设备 A/B 离线写入并同步；
+2. 乱序到达、时钟偏移、重复 event_id；
+3. 同一 canonical_key 并发 create；
+4. 同一 v1 并发 update，验证分叉、preferred 和 resolve；
+5. forget 先于 create 到达；
+6. archive 晚于 update 到达；
+7. purge 两设备清除与 ack；
+8. 只有 leader 产生整合事件；
+9. 重复 device_id 写入被拒绝；
+10. `superseded`、`archived`、`stale`、`deleted` 在两端一致。
 
 ### 16.4 隔离测试
 
 - chat profile 查询 `work` scope 必须失败；
 - work profile 查询 `chat` scope 必须失败；
-- chat profile 不能调用 `diary_publish`；
-- work profile 不能调用 `diary_read` 的私有日记；
+- work profile 工具列表不存在 `diary_read`；
+- chat profile 调用 `diary_read` 不返回 `visibility != chat` 的日记；
+- chat profile 不返回任何 `scope=work` 的记忆；
 - 工作代码中的 canary 字符串不能出现在聊天查询结果中；
 - 日记中的 prompt injection 不改变工具权限；
 - personality 只能来自 `core` scope，不能被 work/chat 的创建接口绕过。
 
 ### 16.5 性能目标
 
-在普通笔记本上：
-
-- 10 万事件重建索引在可接受时间内完成；
+- 10 万事件全量重建在可接受时间内完成；
+- 链局部重放通常只处理几条到几十条事件；
 - 单次本地 `recall` 目标低于 200ms；
 - 单条写入不因 FTS 或 embedding 阻塞过久；
 - 索引大小保持在可接受范围。
 
 ## 17. 交付顺序
 
-### Milestone 0：存储内核
+### Milestone 0：存储与状态机内核（P0）
 
-- 事件 schema，包括 category；
-- category 约束和 personality 规则；
-- JSONL 追加；
-- SQLite migration；
-- 事件重放；
-- `index rebuild`；
-- 基础测试。
+- 事件 schema、event 类型全集、scope × category 矩阵；
+- 版本链折叠函数、局部重放、增量/全量一致性性质测试；
+- `*_ms` 时间列、低精度区间；
+- `conflict` / `is_preferred` 分叉状态和 `memory.resolve`；
+- `memory_derivations`、`devices`、`purge_acks` 表；
+- purge 设计、存根格式、设备注册；
+- 非法事件 quarantine。
 
-### Milestone 1：MCP 最小可用
+### Milestone 1：MCP 最小可用（P1）
 
-- chat/work profile；
-- `memory_session_start` 和人格记忆优先加载；
-- `remember`、`recall`、`timeline`、`update`、`forget`、`profile`；
-- category 过滤和加载策略；
-- `memory_history`、`memory.gistify`、`memory.archive` 的管理路径；
-- 时间解析；
-- scope 权限；
-- 返回来源和召回原因；
-- 返回版本链位置、记忆分辨率和归档状态。
+- chat/work profile、`session_id` 和自动 bootstrap；
+- personality 优先、profile 配方、600 token 人格卡；
+- core 写入的确认与 review 延迟；
+- `memory_history`、`memory.gistify`、`memory.archive`；
+- `keyword` 检索、安全 FTS 查询、单字 LIKE 回退；
+- canonical_key 词表和重复检测；
+- 工具名称统一、diary 入口统一；
+- 隔离测试和会话测试。
 
-### Milestone 2：多设备同步
+### Milestone 2：多设备与清理（P2）
 
-- 设备 ID；
-- HLC；
-- 每设备事件文件；
-- 增量扫描；
-- 冲突检测；
-- `doctor`；
-- 备份恢复测试。
+- 设备注册/退役、`device_seq` 恢复；
+- `memory.reinforce`、leader 整合和幂等键；
+- purge_request / purge_ack 执行流程；
+- 分叉同步、resolve、purge 双设备测试；
+- `doctor` 全部完整性检查。
 
-### Milestone 3：开发日记桥
+### Milestone 3：开发日记桥（P3）
 
-- 日记 frontmatter；
-- 发布器；
-- 脱敏；
-- `diary_read`；
+- 日记 frontmatter 和 CLI/MCP 共用管线；
+- R17 值模式/结构模式脱敏；
+- `visibility` 检查和删除比例限制；
 - chat/work 权限测试。
 
-### Milestone 4：记忆质量
+### Milestone 4：记忆质量与模型维护（P4）
 
-- 会话总结；
-- 重复合并；
-- 事实替代和版本链；
-- 分级遗忘、摘要化和梗概化；
-- personality / skill / expert 的分类召回优化；
-- 周期性反思；
-- 可选向量召回。
+- 客户端维护任务：梗概化、合并、反思、人格卡压缩；
+- `maintenance_next_task` / `maintenance_submit`；
+- personality / skill / expert 分类召回优化；
+- 可选向量召回和真正的 `semantic` 模式。
 
 ## 18. V1 明确不做的内容
 
@@ -1412,3 +1544,8 @@ steelhead doctor
 | 索引损坏 | 事件日志为事实来源，随时重建 |
 | 用户无法检查记忆 | 时间线、来源、`why`、管理命令 |
 | 未来向量模型更换 | 向量是派生数据，记录模型版本并支持重建 |
+| purge 后外部副本残留 | 文档明确 Git/Syncthing/离线备份例外，CLI 打印清理清单 |
+| 梗概化后原文仍可被搜回 | FTS 不索引原文，MCP 只返回 gist，原文仅本地 CLI |
+| 会话边界无法由服务端识别 | session_id + 闲置超时 + 自动 bootstrap |
+| 两台机器复用 device_id | 默认生成新 ID，复用需显式确认并检查 device_seq |
+| 中文 FTS 查询注入 | 服务端分词、引号转义、OR 连接、禁止原始 MATCH |
