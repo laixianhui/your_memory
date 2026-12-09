@@ -21,7 +21,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Mount
+from starlette.routing import Route
 
 from . import __version__
 from .config import RouteConfig, Settings, load_settings
@@ -318,27 +318,62 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
+def _allowed_host_patterns(hosts: tuple[str, ...]) -> list[str]:
+    """Return exact Host values plus wildcard-port variants for each hostname."""
+
+    patterns: list[str] = []
+    for host in hosts:
+        host = host.strip()
+        if not host:
+            continue
+        patterns.append(host)
+        if host.startswith("[") and host.endswith("]"):
+            patterns.append(f"{host}:*")
+        elif ":" not in host:
+            patterns.append(f"{host}:*")
+        elif host == "::1":
+            patterns.extend(("[::1]", "[::1]:*"))
+    return list(dict.fromkeys(patterns))
+
+
 def create_http_app(settings: Settings) -> Starlette:
     route_tokens: dict[str, RouteConfig] = {}
-    mounts: list[Mount] = []
-    subapps = []
+    route_entries: list[tuple[RouteConfig, str]] = []
     for route in settings.routes:
         token = os.environ.get(route.token_env)
         if not token:
             raise ValidationFailure(f"missing environment variable {route.token_env} for route {route.path}")
+        previous = route_tokens.get(token)
+        if previous is not None and previous.name != route.name:
+            raise ValidationFailure("HTTP routes must use distinct bearer tokens")
         route_tokens[token] = route
+        route_entries.append((route, token))
+
+    routes: list[Route] = []
+    subapps = []
+    for route, token in route_entries:
         service = _service(settings, route.profile, route.maintenance)
         server = build_server(service, maintenance=route.maintenance)
         subapp = server.streamable_http_app(
-            streamable_http_path="/",
+            streamable_http_path=route.path,
             host=settings.bind,
             transport_security=TransportSecuritySettings(
                 enable_dns_rebinding_protection=True,
-                allowed_hosts=list(settings.allowed_hosts),
+                allowed_hosts=_allowed_host_patterns(settings.allowed_hosts),
             ),
         )
         subapps.append(subapp)
-        mounts.append(Mount(route.path, app=BearerAuth(subapp, token=token, route=route, all_tokens=route_tokens)))
+        endpoint = next(
+            candidate.endpoint
+            for candidate in subapp.routes
+            if isinstance(candidate, Route) and candidate.path == route.path
+        )
+        routes.append(
+            Route(
+                route.path,
+                endpoint=BearerAuth(endpoint, token=token, route=route, all_tokens=route_tokens),
+            )
+        )
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -347,7 +382,7 @@ def create_http_app(settings: Settings) -> Starlette:
                 await stack.enter_async_context(subapp.router.lifespan_context(subapp))
             yield
 
-    return Starlette(routes=mounts, lifespan=lifespan)
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
 def main(argv: list[str] | None = None) -> int:

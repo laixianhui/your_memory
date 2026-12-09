@@ -121,11 +121,11 @@ def test_http_token_route_mismatch(runtime, monkeypatch):
     monkeypatch.setenv("STEELHEAD_WORK_TOKEN", "work-token")
     monkeypatch.setenv("STEELHEAD_CHAT_MAINT_TOKEN", "maint-token")
     app = create_http_app(settings)
-    with TestClient(app) as client:
-        response = client.post("/mcp", headers={"Authorization": "Bearer work-token"}, json={})
+    with TestClient(app, base_url="http://127.0.0.1:8787") as client:
+        response = client.post("/mcp/work", headers={"Authorization": "Bearer chat-token"}, json={})
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "PROFILE_MISMATCH"
-        response = client.post("/mcp", headers={"Authorization": "Bearer nope"}, json={})
+        response = client.post("/mcp/work", headers={"Authorization": "Bearer nope"}, json={})
         assert response.status_code == 401
         assert response.json()["error"]["code"] == "INVALID_TOKEN"
 
@@ -156,15 +156,20 @@ def test_http_mcp_initialize_with_correct_token(runtime, monkeypatch):
             "clientInfo": {"name": "pytest", "version": "0.1"},
         },
     }
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        response = client.post(
-            "/mcp",
-            headers={
-                "Authorization": "Bearer chat-token",
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        )
-        assert response.status_code == 200, response.text
-        assert "steelhead" in response.text.lower()
+    with TestClient(app, base_url="http://127.0.0.1:8787") as client:
+        for route_path, token in (
+            ("/mcp", "chat-token"),
+            ("/mcp/work", "work-token"),
+            ("/mcp/maintenance/chat", "maint-token"),
+        ):
+            response = client.post(
+                route_path,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+            )
+            assert response.status_code == 200, response.text
+            assert "steelhead" in response.text.lower()
