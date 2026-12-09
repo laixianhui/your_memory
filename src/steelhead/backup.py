@@ -13,6 +13,26 @@ from .errors import DatabaseIntegrity, ValidationFailure
 from .store import Store
 
 
+def _sidecar_paths(path: Path) -> tuple[Path, Path, Path]:
+    return (
+        Path(f"{path}-wal"),
+        Path(f"{path}-shm"),
+        Path(f"{path}-journal"),
+    )
+
+
+def _remove_sidecars(path: Path) -> None:
+    for sidecar in _sidecar_paths(path):
+        sidecar.unlink(missing_ok=True)
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
+
+
 def generate_key(path: str | Path, *, force: bool = False) -> Path:
     key_path = Path(path)
     key_path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +63,7 @@ def encrypt_file(source: str | Path, destination: str | Path, key_path: str | Pa
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
     token = Fernet(load_key(key_path)).encrypt(src.read_bytes())
-    dest.write_bytes(token)
+    _atomic_write_bytes(dest, token)
     return dest
 
 
@@ -55,7 +75,7 @@ def decrypt_file(source: str | Path, destination: str | Path, key_path: str | Pa
         data = Fernet(load_key(key_path)).decrypt(src.read_bytes())
     except InvalidToken as exc:
         raise DatabaseIntegrity(f"cannot decrypt backup with the configured key: {src}") from exc
-    dest.write_bytes(data)
+    _atomic_write_bytes(dest, data)
     return dest
 
 
@@ -95,7 +115,17 @@ def restore_backup(source: str | Path, destination: str | Path, *, key_path: str
         finally:
             candidate.close()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(plain, dest)
+        temporary = dest.with_name(f"{dest.name}.restore.tmp")
+        shutil.copy2(plain, temporary)
+        # A stale WAL/SHM pair belongs to the replaced database. Remove it both
+        # before and after the atomic replace so SQLite cannot replay frames
+        # against the restored file.
+        _remove_sidecars(dest)
+        try:
+            os.replace(temporary, dest)
+        finally:
+            _remove_sidecars(dest)
+            temporary.unlink(missing_ok=True)
     return dest
 
 

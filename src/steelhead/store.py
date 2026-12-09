@@ -27,7 +27,7 @@ from .errors import (
     SteelheadError,
     ValidationFailure,
 )
-from .fts import build_match_query, escape_like, is_single_character_query, tag_terms_for, terms_for
+from .fts import build_match_query, configure_userdict, escape_like, is_single_character_query, tag_terms_for, terms_for
 from .ids import uuid7
 from .models import (
     CONTENT_EVENT_TYPES,
@@ -111,6 +111,7 @@ class Store:
         review_delay_hours: int = 24,
         clock=None,
         auto_migrate: bool = True,
+        fts_dict_path: str | Path | None = None,
     ):
         self.db_path = Path(db_path)
         self.conn = connect(self.db_path, busy_timeout_ms=busy_timeout_ms)
@@ -120,6 +121,14 @@ class Store:
         self.clock = clock or (lambda: datetime.now(tz=UTC))
         if auto_migrate:
             migrate(self.conn)
+            if fts_dict_path is not None:
+                dict_hash = configure_userdict(fts_dict_path)
+                if dict_hash != "none":
+                    self.conn.execute(
+                        "INSERT INTO meta(key,value) VALUES('fts_dict_hash', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (dict_hash,),
+                    )
 
     def __enter__(self) -> "Store":
         return self

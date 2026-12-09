@@ -42,6 +42,7 @@ def _service(settings: Settings, profile: str, maintenance: bool = False) -> Mem
         timezone=settings.timezone,
         fts_enabled=settings.fts_enabled,
         review_delay_hours=settings.session.core_review_delay_hours,
+        fts_dict_path=settings.fts_dict_path,
     )
     return MemoryService(store, settings, profile, maintenance=maintenance)
 

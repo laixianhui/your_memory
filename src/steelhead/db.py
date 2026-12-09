@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -278,9 +279,15 @@ def healthcheck(conn: sqlite3.Connection, *, expected_migrations: list[Migration
 def backup(conn: sqlite3.Connection, destination: str | Path) -> Path:
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    target = sqlite3.connect(dest)
+    temporary = dest.with_name(f"{dest.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    target = sqlite3.connect(temporary)
     try:
         conn.backup(target)
-    finally:
         target.close()
+        os.replace(temporary, dest)
+    except Exception:
+        target.close()
+        temporary.unlink(missing_ok=True)
+        raise
     return dest

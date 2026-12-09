@@ -122,7 +122,9 @@ class Settings:
     session: SessionSettings = field(default_factory=SessionSettings)
     ranking: dict[str, float] = field(default_factory=dict)
     fts_max_query_terms: int = 16
+    fts_dict_path: Path | None = None
     backup_dir: Path | None = None
+    backup_daily: bool = True
     backup_encrypt: bool = True
     backup_key_path: Path | None = None
     backup_retain: int = 14
@@ -168,6 +170,11 @@ def ensure_layout(home: str | Path | None = None, *, write_default_config: bool 
     logs = root / "logs"
     for directory in (root, data, snapshots, backups, exports, logs):
         directory.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
     config_path = root / "config.toml"
     if write_default_config and not config_path.exists():
         config_path.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
@@ -237,6 +244,10 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
     backup_key_path = Path(key_path_value)
     if not backup_key_path.is_absolute():
         backup_key_path = paths.home / backup_key_path
+    dict_path_value = fts.get("dict_path", "dict.txt")
+    fts_dict_path = Path(dict_path_value)
+    if not fts_dict_path.is_absolute():
+        fts_dict_path = paths.home / fts_dict_path
 
     resolved_paths = Paths(
         home=paths.home,
@@ -248,17 +259,19 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
         exports=paths.exports,
         logs=paths.logs,
     )
+    session_budget = int(session_cfg.get("budget_tokens", 2500))
+    session_recent = int(session_cfg.get("recent_episodic_days", 7))
     session = SessionSettings(
         idle_timeout_minutes=int(session_cfg.get("idle_timeout_minutes", 120)),
-        budget_tokens=int(session_cfg.get("budget_tokens", 2500)),
+        budget_tokens=session_budget,
         personality_max_tokens=int(session_cfg.get("personality_max_tokens", 600)),
         max_items=int(session_cfg.get("max_items", 15)),
-        recent_episodic_days=int(session_cfg.get("recent_episodic_days", 7)),
+        recent_episodic_days=session_recent,
         core_review_delay_hours=int(session_cfg.get("core_review_delay_hours", 24)),
-        chat_budget_tokens=int(session_chat.get("budget_tokens", session_cfg.get("budget_tokens", 2500))),
-        work_budget_tokens=int(session_work.get("budget_tokens", 2700)),
-        chat_recent_episodic_days=int(session_chat.get("recent_episodic_days", 7)),
-        work_recent_episodic_days=int(session_work.get("recent_episodic_days", 14)),
+        chat_budget_tokens=int(session_chat.get("budget_tokens", session_budget)),
+        work_budget_tokens=int(session_work.get("budget_tokens", session_budget)),
+        chat_recent_episodic_days=int(session_chat.get("recent_episodic_days", session_recent)),
+        work_recent_episodic_days=int(session_work.get("recent_episodic_days", session_recent)),
     )
     return Settings(
         paths=resolved_paths,
@@ -274,7 +287,9 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
         session=session,
         ranking={k: float(v) for k, v in ranking.items()},
         fts_max_query_terms=int(fts.get("max_query_terms", 16)),
+        fts_dict_path=fts_dict_path,
         backup_dir=backup_dir,
+        backup_daily=bool(backup_cfg.get("daily", True)),
         backup_encrypt=bool(backup_cfg.get("encrypt", True)),
         backup_key_path=backup_key_path,
         backup_retain=int(backup_cfg.get("retain", 14)),

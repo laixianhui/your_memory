@@ -43,6 +43,7 @@ def _open_store(args: argparse.Namespace) -> Store:
         timezone=settings.timezone,
         fts_enabled=settings.fts_enabled,
         review_delay_hours=settings.core_review_delay_hours,
+        fts_dict_path=settings.fts_dict_path,
     )
 
 
@@ -353,8 +354,22 @@ def cmd_purge(args: argparse.Namespace) -> int:
         result = store.purge(args.id, reason=args.reason)
     finally:
         store.close()
-    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
-    _print_json(payload) if args.json else print(f"purged {args.id}")
+    warning = (
+        "purge only cleaned Steelhead-managed copies. Delete Git, cloud-drive, "
+        "offline and external backups that may still contain the original text."
+    )
+    payload = {
+        "ok": True,
+        "event_seq": result.seq,
+        "event_id": result.event_id,
+        "item_id": result.item_id,
+        "backup_warning": warning,
+    }
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"purged {args.id}")
+        print(f"warning: {warning}")
     return 0
 
 
@@ -459,6 +474,7 @@ def cmd_diary_publish(args: argparse.Namespace) -> int:
         timezone=settings.timezone,
         fts_enabled=settings.fts_enabled,
         review_delay_hours=settings.core_review_delay_hours,
+        fts_dict_path=settings.fts_dict_path,
     )
     service = MemoryService(store, settings, "work")
     try:
@@ -487,8 +503,10 @@ def _maintenance_service(args: argparse.Namespace) -> MemoryService:
         timezone=settings.timezone,
         fts_enabled=settings.fts_enabled,
         review_delay_hours=settings.core_review_delay_hours,
+        fts_dict_path=settings.fts_dict_path,
     )
-    return MemoryService(store, settings, "chat", maintenance=True)
+    profile = getattr(args, "profile", "chat") or "chat"
+    return MemoryService(store, settings, profile, maintenance=True)
 
 
 def cmd_maintenance_enqueue(args: argparse.Namespace) -> int:
@@ -687,20 +705,25 @@ def build_parser() -> argparse.ArgumentParser:
     dp.set_defaults(func=cmd_diary_publish)
 
     p = sub.add_parser("maintenance", help="maintenance task queue")
+    p.add_argument("--profile", choices=["chat", "work"], default="chat")
     maint_sub = p.add_subparsers(dest="maintenance_command", required=True)
     mp = maint_sub.add_parser("enqueue")
+    mp.add_argument("--profile", choices=["chat", "work"], default=argparse.SUPPRESS)
     mp.add_argument("task_type", choices=["gistify", "reflect", "personality_card", "session_summary"])
     mp.add_argument("--target")
     mp.add_argument("--payload-json")
     mp.add_argument("--json", action="store_true")
     mp.set_defaults(func=cmd_maintenance_enqueue)
     mp = maint_sub.add_parser("scan")
+    mp.add_argument("--profile", choices=["chat", "work"], default=argparse.SUPPRESS)
     mp.add_argument("--json", action="store_true")
     mp.set_defaults(func=cmd_maintenance_scan)
     mp = maint_sub.add_parser("next")
+    mp.add_argument("--profile", choices=["chat", "work"], default=argparse.SUPPRESS)
     mp.add_argument("--json", action="store_true")
     mp.set_defaults(func=cmd_maintenance_next)
     mp = maint_sub.add_parser("submit")
+    mp.add_argument("--profile", choices=["chat", "work"], default=argparse.SUPPRESS)
     mp.add_argument("task_id")
     mp.add_argument("--result-json", required=True)
     mp.add_argument("--json", action="store_true")
