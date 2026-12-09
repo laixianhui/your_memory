@@ -22,3 +22,8 @@ snapshots/
 # OS
 .DS_Store
 Thumbs.db
+
+# Docker local secrets and generated config
+.env
+.env.*
+!.env.example

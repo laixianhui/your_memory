@@ -113,3 +113,20 @@ steelhead --home ~/Steelhead index rebuild --vector
 ```
 
 时间始终是线性主模型；向量只用于显式 `mode=semantic` 的内容相似度召回。
+
+## Docker
+
+需要 Docker Engine 与 Docker Compose v2：
+
+```bash
+cp .env.example .env
+# 编辑 .env，替换三个随机 Token
+docker compose build
+docker compose up -d
+docker compose ps
+```
+
+默认只监听 `127.0.0.1:8787`，数据保存在命名卷 `steelhead-data`。
+如果 8787 已被占用，在 `.env` 中修改 `STEELHEAD_HOST_PORT`。
+远程访问请通过 Tailscale Serve 暴露，不要把端口直接发布到公网。
+完整说明见 `deploy/docker.md`。
