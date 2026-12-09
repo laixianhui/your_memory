@@ -13,6 +13,7 @@ from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 from .config import SessionSettings, Settings
+from .guidance import BOOTSTRAP_USAGE
 from .errors import (
     InvalidScopeForCategory,
     ModeUnavailable,
@@ -263,6 +264,11 @@ class MemoryService:
             "used_tokens": used,
             "personality_card_missing": missing,
             "personality_first": True,
+            "allowed_scopes": {
+                "read": sorted(self.read_scopes),
+                "write": sorted(self.write_scopes),
+            },
+            "usage": dict(BOOTSTRAP_USAGE),
             "sections": sections,
             "items": [item for rows in sections.values() for item in rows],
         }

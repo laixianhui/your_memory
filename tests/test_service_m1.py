@@ -53,6 +53,9 @@ def test_bootstrap_loads_personality_first(runtime):
     assert bootstrap["personality_first"] is True
     assert bootstrap["personality_card_missing"] is False
     assert bootstrap["sections"]["personality"][0]["item_id"] == card_id
+    assert bootstrap["usage"]["time"].startswith("Use memory_timeline")
+    assert bootstrap["allowed_scopes"]["read"] == ["chat", "core", "diary"]
+    assert bootstrap["allowed_scopes"]["write"] == ["chat", "core"]
 
 
 def test_bootstrap_flags_missing_personality(runtime):
@@ -138,6 +141,8 @@ def test_mcp_call_tool_returns_memory_payload(runtime):
     text = result.content[0].text
     assert "session_id" in text
     assert "personality_card_missing" in text
+    assert "Operating rules" in server.instructions
+    assert "usage" in text
 
 
 def test_http_mcp_initialize_with_correct_token(runtime, monkeypatch):

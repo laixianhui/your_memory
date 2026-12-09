@@ -26,6 +26,7 @@ from starlette.routing import Mount, Route
 from . import __version__
 from .admin import create_admin_app
 from .config import RouteConfig, Settings, load_settings
+from .guidance import MCP_INSTRUCTIONS
 from .errors import (
     ProfileMismatch,
     SteelheadError,
@@ -61,10 +62,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
     server = MCPServer(
         "steelhead",
         version=__version__,
-        instructions=(
-            "Steelhead is a private single-user memory service. "
-            "Chat and work scopes are isolated; profile is fixed by the transport."
-        ),
+        instructions=MCP_INSTRUCTIONS,
     )
 
     @server.tool(name="memory_session_start", description="Start a memory session and load the bootstrap package.")

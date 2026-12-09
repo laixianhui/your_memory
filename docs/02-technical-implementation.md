@@ -792,6 +792,13 @@ personality
   -> project / diary
 ```
 
+每次 `session_bootstrap` 还返回：
+
+- `usage`：会话、时间查询、project、history、diary、fidelity、core 写入和维护工具的约定；
+- `allowed_scopes`：当前 profile 可读/可写 scope。
+
+MCP 初始化时的 `instructions` 重复这些核心约定，避免客户端只展示工具 schema 而缺少使用策略。
+
 profile 配方：
 
 | 层 | chat profile | work profile | 预算 |

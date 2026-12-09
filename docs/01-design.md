@@ -700,7 +700,7 @@ Steelhead 只保证在自己的数据目录和数据库备份中按要求清理�
 
 ## 8. MCP 概念接口
 
-所有读写工具都携带 `session_id`。未携带或无效时，服务端自动执行一次 `memory_session_start`，把启动包放在 `session_bootstrap` 字段中，并保证人格层在返回结果之前已加载。Profile 不由工具参数传入，而由 stdio 启动参数或 HTTP 路由/Token 绑定决定。
+所有读写工具都携带 `session_id`。未携带或无效时，服务端自动执行一次 `memory_session_start`，把启动包放在 `session_bootstrap` 字段中，并保证人格层在返回结果之前已加载。Profile 不由工具参数传入，而由 stdio 启动参数或 HTTP 路由/Token 绑定决定。 启动包同时包含 `usage` 使用约定和 `allowed_scopes`，MCP 初始化 `instructions` 重复核心工具使用规则。
 
 核心工具：
 
