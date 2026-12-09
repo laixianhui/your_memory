@@ -42,6 +42,40 @@ Git Bash converts arguments such as `/data` into Windows paths before passing
 them to `docker exec`. Prefix container-path commands with
 `MSYS_NO_PATHCONV=1` as shown below, or run them from PowerShell.
 
+## Migrating existing data
+
+The named volume starts empty. Do not switch clients to the container until the
+existing data is copied.
+
+1. Stop the host-side `steelhead-mcp` service and make a backup.
+2. Start the container once so the volume and directory layout exist, then stop
+   it before replacing the database:
+
+   ```bash
+   docker compose up -d
+   docker compose stop steelhead
+   ```
+
+3. Copy the existing database and backup key into the stopped container:
+
+   ```bash
+   docker compose cp ~/Steelhead/data/steelhead.sqlite steelhead:/data/data/steelhead.sqlite
+   docker compose cp ~/Steelhead/backup.key steelhead:/data/backup.key  # if it exists
+   docker compose start steelhead
+   ```
+
+   If the host service was not stopped cleanly, run a SQLite checkpoint or use
+   `steelhead backup` plus `backup-restore` instead of copying the live file.
+
+4. Verify before pointing real clients at it:
+
+   ```bash
+   MSYS_NO_PATHCONV=1 docker compose exec steelhead steelhead --home /data doctor
+   ```
+
+Review `deploy/docker/config.toml` against the host config before switching;
+Docker does not reuse `~/Steelhead/config.toml`.
+
 ## Verify the service
 
 The routes require a bearer token, so an unauthenticated request should return
