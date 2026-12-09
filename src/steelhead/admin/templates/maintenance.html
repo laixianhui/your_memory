@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="stat-grid">
+  <div class="stat-card"><span class="stat-value">{{ counts.pending }}</span><span class="stat-label">pending</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.claimed }}</span><span class="stat-label">claimed</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.completed }}</span><span class="stat-label">completed</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.failed }}</span><span class="stat-label">failed</span></div>
+</section>
+
+<section class="card">
+  <form class="filter-bar" method="get" action="{{ base }}/maintenance">
+    <select class="input" name="status">
+      <option value="">全部状态</option>
+      {% for value in ['pending', 'claimed', 'completed', 'failed'] %}
+      <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn btn-secondary" href="{{ base }}/maintenance">清除</a>
+  </form>
+  <p class="muted small">维护任务的生成结果由维护客户端提交，管理台不编辑模型生成内容。</p>
+</section>
+
+{% if tasks %}
+<table class="table">
+  <thead>
+    <tr><th>类型</th><th>目标</th><th>状态</th><th>创建时间</th><th>操作</th></tr>
+  </thead>
+  <tbody>
+    {% for task in tasks %}
+    <tr class="row-{{ task.status }}">
+      <td>{{ {'gistify': '梗概化', 'reflect': '反思', 'personality_card': '人格卡', 'session_summary': '会话摘要'}.get(task.task_type, task.task_type) }}</td>
+      <td class="mono">{% if task.target_id %}<a href="{{ base }}/memories/{{ task.target_id }}">{{ task.target_id | short_id }}</a>{% else %}-{% endif %}</td>
+      <td><span class="badge badge-status-{{ 'deleted' if task.status == 'failed' else 'active' }}">{{ task.status }}</span></td>
+      <td>{{ task.created_at | localtime }}</td>
+      <td>
+        {% if task.status == 'failed' %}
+        <form method="post" action="{{ base }}/maintenance/{{ task.task_id }}/requeue">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-secondary" type="submit">重新排队</button>
+        </form>
+        {% else %}
+        -
+        {% endif %}
+      </td>
+    </tr>
+    <tr class="row-detail">
+      <td colspan="5">
+        <details>
+          <summary>payload / 错误</summary>
+          <pre class="content-block mono">{{ task.payload }}</pre>
+          {% if task.error %}<pre class="content-block mono">{{ task.error }}</pre>{% endif %}
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<section class="card"><p class="empty">当前没有维护任务。</p></section>
+{% endif %}
+{% endblock %}

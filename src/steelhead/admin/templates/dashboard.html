@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, scope_badge, fidelity_badge %}
+{% block content %}
+<section class="stat-grid">
+  <a class="stat-card" href="{{ base }}/memories?status=active">
+    <span class="stat-value">{{ counts.active }}</span>
+    <span class="stat-label">Active 记忆</span>
+  </a>
+  <a class="stat-card" href="{{ base }}/reviews">
+    <span class="stat-value">{{ counts.pending }}</span>
+    <span class="stat-label">待审批</span>
+  </a>
+  <a class="stat-card" href="{{ base }}/memories?status=archived">
+    <span class="stat-value">{{ counts.archived }}</span>
+    <span class="stat-label">已归档</span>
+  </a>
+  <a class="stat-card" href="{{ base }}/backups">
+    <span class="stat-value">{% if backups.latest_at %}有{% else %}无{% endif %}</span>
+    <span class="stat-label">最近备份 · {{ backups.count }} 份</span>
+  </a>
+</section>
+
+<section class="card">
+  <h2 class="card-title">需要你处理</h2>
+  {% if attention %}
+  <ul class="attention-list">
+    {% for item in attention %}
+    <li>
+      <a class="attention-link" href="{{ base }}{{ item.href }}">
+        <span class="attention-label">{{ item.label }}</span>
+        <span class="attention-detail">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">当前没有需要处理的事项。</p>
+  {% endif %}
+</section>
+
+<div class="two-col">
+  <section class="card">
+    <h2 class="card-title">最近记忆</h2>
+    {% if recent_memories %}
+    <ul class="compact-list">
+      {% for item in recent_memories %}
+      <li>
+        <a href="{{ base }}/memories/{{ item.item_id }}">
+          <span class="row-badges">{{ scope_badge(item.scope) }} {{ status_badge(item.status) }} {{ fidelity_badge(item.fidelity) }}</span>
+          <span class="row-text">{{ (item.content or '')[:120] }}</span>
+          <span class="row-meta">{{ item.recorded_at | localtime }}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">还没有记忆。记忆由 MCP 写入，管理台不提供创建入口。</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">系统状态</h2>
+    <dl class="kv">
+      <dt>SQLite</dt><dd>{{ system.journal_mode }} · schema v{{ system.schema_version }}</dd>
+      <dt>完整性</dt><dd>{{ system.integrity }}</dd>
+      <dt>FTS5</dt><dd>{{ '正常' if system.fts5 else '异常' }}</dd>
+      <dt>向量</dt><dd>{{ system.vector }}（{{ system.vectors }} 条）</dd>
+      <dt>最近重建</dt><dd>{{ system.last_rebuild_at | localtime or '未记录' }}</dd>
+      <dt>体检</dt>
+      <dd>
+        {% if doctor.report %}
+          {{ '正常' if doctor.report.ok else '需要关注' }} · {{ doctor.ran_at | localtime }}
+        {% else %}
+          尚未运行
+        {% endif %}
+      </dd>
+      <dt>维护任务</dt><dd>pending {{ maintenance.pending }} · failed {{ maintenance.failed }}</dd>
+    </dl>
+  </section>
+</div>
+
+<section class="card">
+  <h2 class="card-title">最近事件</h2>
+  {% if recent_events %}
+  <ul class="compact-list">
+    {% for event in recent_events %}
+    <li>
+      <a href="{{ base }}/events?target_id={{ event.event_id }}">
+        <span class="row-badges"><span class="badge">{{ event.event_type }}</span></span>
+        <span class="row-text">{{ event.summary or '（无摘要）' }}</span>
+        <span class="row-meta">seq {{ event.seq }} · {{ event.recorded_at | localtime }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">还没有事件。</p>
+  {% endif %}
+</section>
+{% endblock %}

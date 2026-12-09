@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pagination %}
+{% block content %}
+<section class="card">
+  <form class="filter-bar" method="get" action="{{ base }}/events">
+    <select class="input" name="event_type">
+      <option value="">全部事件类型</option>
+      {% for value in ['memory.create', 'memory.update', 'memory.review', 'memory.gistify', 'memory.restore', 'memory.archive', 'memory.reinforce', 'memory.forget', 'memory.reflect', 'memory.purge', 'diary.publish'] %}
+      <option value="{{ value }}"{% if filters.event_type == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="scope">
+      <option value="">全部 scope</option>
+      {% for value in ['core', 'chat', 'work', 'diary'] %}
+      <option value="{{ value }}"{% if filters.scope == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <input class="input mono" type="text" name="target_id" value="{{ filters.target_id or '' }}" placeholder="target_id 或 event_id">
+    <select class="input" name="days">
+      <option value="">全部时间</option>
+      {% for value, label in [('7', '最近 7 天'), ('30', '最近 30 天'), ('90', '最近 90 天')] %}
+      <option value="{{ value }}"{% if days == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn btn-secondary" href="{{ base }}/events">清除</a>
+  </form>
+  <p class="muted small">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</p>
+</section>
+
+{% if items %}
+<section class="card">
+  <ul class="event-list">
+    {% for event in items %}
+    <li>
+      <span class="badge">{{ event.event_type }}</span>
+      <span class="row-meta">seq {{ event.seq }} · {{ event.recorded_at | localtime }}</span>
+      {% if event.scope %}<span class="badge badge-scope-{{ event.scope }}">{{ event.scope }}</span>{% endif %}
+      {% if event.purged %}<span class="badge badge-status-purged">payload 已清理，仅保留审计存根</span>{% endif %}
+      <div class="row-text">{{ event.summary or '（无摘要）' }}</div>
+      <details>
+        <summary>payload</summary>
+        <pre class="content-block mono">{{ event.payload if event.payload else '（已清理）' }}</pre>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{{ pagination(base, '/events', 'event_type=' ~ (filters.event_type or '') ~ '&scope=' ~ (filters.scope or '') ~ '&target_id=' ~ (filters.target_id or '') ~ '&days=' ~ days ~ '&', page, pages) }}
+{% else %}
+<section class="card"><p class="empty">没有符合条件的事件。</p></section>
+{% endif %}
+{% endblock %}

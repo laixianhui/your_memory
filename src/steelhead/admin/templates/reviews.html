@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, scope_badge %}
+{% block content %}
+<section class="card">
+  <h2 class="card-title">待审批的 core 候选</h2>
+  {% if pending %}
+  <ul class="review-list">
+    {% for entry in pending %}
+    <li>
+      <a href="{{ base }}/reviews/{{ entry.candidate.item_id }}">
+        <span class="row-badges">{{ scope_badge(entry.candidate.scope) }} <span class="badge">{{ entry.candidate.category }} / {{ entry.candidate.kind }}</span> {{ status_badge(entry.candidate.status) }}</span>
+        <span class="row-text">{{ (entry.candidate.content or '')[:160] }}</span>
+        <span class="row-meta">等待 {{ entry.waiting_hours }} 小时 · {{ entry.candidate.item_id }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">没有待审批的 core 变更。</p>
+  {% endif %}
+</section>
+{% endblock %}

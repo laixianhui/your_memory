@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, fidelity_badge %}
+{% block content %}
+<nav class="breadcrumb"><a href="{{ base }}/reviews">待审批</a> / {{ candidate.item_id }}</nav>
+
+<div class="compare-grid">
+  <section class="card">
+    <h2 class="card-title">当前生效版本</h2>
+    {% if parent %}
+    <div class="row-badges">{{ status_badge(parent.status) }} {{ fidelity_badge(parent.fidelity) }}</div>
+    <pre class="content-block">{{ parent.content or '' }}</pre>
+    <p class="row-meta">{{ parent.item_id }} · {{ parent.recorded_at | localtime }}</p>
+    {% else %}
+    <p class="empty">没有父版本，这是一条新的 core 记忆。</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">新候选版本</h2>
+    <div class="row-badges">{{ status_badge(candidate.status) }} {{ fidelity_badge(candidate.fidelity) }}</div>
+    <pre class="content-block">{{ candidate.content or '' }}</pre>
+    <p class="row-meta">{{ candidate.item_id }} · {{ candidate.recorded_at | localtime }}</p>
+    <dl class="kv">
+      <dt>canonical_key</dt><dd class="mono">{{ candidate.canonical_key or '-' }}</dd>
+      <dt>importance</dt><dd>{{ '%.2f'|format(candidate.importance) }}</dd>
+      <dt>confidence</dt><dd>{{ '%.2f'|format(candidate.confidence) }}</dd>
+      <dt>source</dt><dd class="mono">{{ candidate.source }}</dd>
+    </dl>
+  </section>
+</div>
+
+<section class="card">
+  <h2 class="card-title">证据</h2>
+  {% if sources %}
+  <ul class="compact-list">
+    {% for source in sources %}
+    <li><a href="{{ base }}/memories/{{ source.item_id }}">{{ source.item_id | short_id }}</a> {{ status_badge(source.status) }} <span class="row-text">{{ (source.content or '')[:120] }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">没有登记的证据来源。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">决定</h2>
+  <div class="decision-row">
+    <form method="post" action="{{ base }}/reviews/{{ candidate.item_id }}/approve">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input class="input" type="text" name="reason" placeholder="批准备注（可选）">
+      <button class="btn btn-primary" type="submit">批准</button>
+    </form>
+    <form method="post" action="{{ base }}/reviews/{{ candidate.item_id }}/reject">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input class="input" type="text" name="reason" placeholder="拒绝原因（必填）" required>
+      <button class="btn btn-danger" type="submit">拒绝</button>
+    </form>
+  </div>
+  <p class="muted small">批准后新版本 active、父版本 superseded；拒绝后候选 rejected、父版本保持 active。</p>
+</section>
+{% endblock %}

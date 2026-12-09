@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员登录 · Steelhead</title>
+  <link rel="stylesheet" href="{{ base }}/static/admin.css">
+</head>
+<body class="login-body">
+<div class="login-layout">
+  <section class="login-brand">
+    <div class="brand-mark brand-mark-lg">Steelhead</div>
+    <p class="login-tagline">只属于你的记忆管理台</p>
+    <ul class="login-points">
+      <li>本地优先，数据留在你自己的 SQLite 中</li>
+      <li>所有治理操作都写入事件，可审计、可重建</li>
+      <li>模型只能看到摘要，原文仅供本地审计</li>
+    </ul>
+  </section>
+  <section class="login-card">
+    <h1>管理员登录</h1>
+    <p class="muted">输入 <code>STEELHEAD_ADMIN_TOKEN</code> 建立会话。</p>
+    {% if error %}
+    <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ base }}/login">
+      <label class="field">
+        <span class="field-label">Admin Token</span>
+        <input class="input" type="password" name="token" autocomplete="current-password" autofocus required>
+      </label>
+      <button class="btn btn-primary btn-block" type="submit">登录</button>
+    </form>
+    <p class="muted small">管理台应只通过本机或 Tailscale 访问，不要暴露到公网。</p>
+  </section>
+</div>
+</body>
+</html>

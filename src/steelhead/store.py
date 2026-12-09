@@ -1401,6 +1401,18 @@ class Store:
             )
         return self.get_task(task_id)
 
+    def requeue_task(self, task_id: str) -> dict[str, Any]:
+        task = self.get_task(task_id)
+        if task["status"] != "failed":
+            raise InvalidState(f"only failed maintenance tasks can be requeued, got {task['status']}")
+        with self._tx():
+            self.conn.execute(
+                "UPDATE maintenance_tasks SET status='pending', result_json=NULL, error_json=NULL, "
+                "claimed_at=NULL, completed_at=NULL WHERE task_id=?",
+                (task_id,),
+            )
+        return self.get_task(task_id)
+
     def list_tasks(self, *, status: str | None = None) -> list[dict[str, Any]]:
         if status:
             rows = self.conn.execute(

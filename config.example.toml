@@ -76,3 +76,11 @@ value_patterns = ["sk-", "ghp_", "xox[bp]-", "AKIA", "JWT", "PEM"]
 
 [consolidation]
 schedule = "daily"
+
+[admin]
+enabled = false
+base_path = "/admin"
+token_env = "STEELHEAD_ADMIN_TOKEN"
+session_ttl_minutes = 720
+cookie_secure = false
+page_size = 25

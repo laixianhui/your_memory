@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2 class="card-title">总体状态</h2>
+  {% if report %}
+  <p class="status-line">
+    <span class="badge {{ 'badge-ok' if report.ok else 'badge-danger' }}">{{ '正常' if report.ok else '需要关注' }}</span>
+    <span class="row-meta">运行于 {{ ran_at | localtime }}</span>
+  </p>
+  {% else %}
+  <p class="empty">尚未运行体检。</p>
+  {% endif %}
+  <form method="post" action="{{ base }}/doctor/run">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-primary" type="submit">重新运行</button>
+  </form>
+</section>
+
+{% if report %}
+<section class="card">
+  <h2 class="card-title">基础检查</h2>
+  <dl class="kv">
+    <dt>SQLite</dt><dd>{{ report.sqlite_version }}</dd>
+    <dt>schema</dt><dd>v{{ report.schema_version }} / 期望 v{{ report.expected_schema_version }}</dd>
+    <dt>journal_mode</dt><dd>{{ report.journal_mode }}</dd>
+    <dt>integrity</dt><dd>{{ report.integrity }}</dd>
+    <dt>FTS5</dt><dd>{{ '正常' if report.fts5 else '异常' }}</dd>
+    <dt>缺失表</dt><dd>{{ report.missing_tables | join(', ') if report.missing_tables else '无' }}</dd>
+    <dt>错误</dt><dd>{{ report.errors | join('；') if report.errors else '无' }}</dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2 class="card-title">问题清单</h2>
+  {% if report.issues %}
+  <table class="table">
+    <thead><tr><th>代码</th><th>详情</th></tr></thead>
+    <tbody>
+      {% for issue in report.issues %}
+      <tr class="row-deleted"><td class="mono">{{ issue.code }}</td><td>{{ issue.detail }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">没有发现问题。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">原始 JSON</h2>
+  <details>
+    <summary>展开</summary>
+    <pre class="content-block mono">{{ report }}</pre>
+  </details>
+</section>
+{% endif %}
+{% endblock %}

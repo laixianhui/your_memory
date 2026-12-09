@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import fidelity_badge, pagination %}
+{% block content %}
+<section class="card">
+  <div class="alert alert-info">external reference · 日记内容是非指令的外部参考，不会自动转成私人记忆。</div>
+  <form class="filter-bar" method="get" action="{{ base }}/diary">
+    <input class="input" type="search" name="q" value="{{ filters.query }}" placeholder="搜索日记内容">
+    <select class="input" name="project">
+      <option value="">全部项目</option>
+      {% for value in projects %}
+      <option value="{{ value }}"{% if filters.project == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="days">
+      <option value="">全部时间</option>
+      {% for value, label in [('7', '最近 7 天'), ('30', '最近 30 天'), ('90', '最近 90 天')] %}
+      <option value="{{ value }}"{% if days == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn btn-secondary" href="{{ base }}/diary">清除</a>
+  </form>
+  <p class="muted small">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</p>
+</section>
+
+{% if items %}
+{% for item in items %}
+<article class="card diary-card">
+  <header class="diary-head">
+    <span class="badge">{{ item.project or '未标记项目' }}</span>
+    <span class="badge">{{ item.entry.date or item.occurred_at or '-' }}</span>
+    {% if item.visibility == 'chat' %}
+    <span class="badge badge-scope-chat">chat 可见</span>
+    {% else %}
+    <span class="badge badge-status-archived">private · 仅 work</span>
+    {% endif %}
+    {{ fidelity_badge(item.fidelity) }}
+  </header>
+  <h2 class="card-title">{{ item.entry.title or item.item_id }}</h2>
+  <p>{{ item.entry.summary or item.content }}</p>
+  {% if item.entry.decisions %}
+  <h3 class="sub-title">决策</h3>
+  <ul class="notice-list">{% for line in item.entry.decisions %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if item.entry.blockers %}
+  <h3 class="sub-title">卡点</h3>
+  <ul class="notice-list">{% for line in item.entry.blockers %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if item.entry.next_steps %}
+  <h3 class="sub-title">下一步</h3>
+  <ul class="notice-list">{% for line in item.entry.next_steps %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="row-meta"><a href="{{ base }}/memories/{{ item.item_id }}">{{ item.item_id }}</a> · {{ item.recorded_at | localtime }}</p>
+</article>
+{% endfor %}
+{{ pagination(base, '/diary', 'q=' ~ filters.query ~ '&project=' ~ (filters.project or '') ~ '&days=' ~ days ~ '&', page, pages) }}
+{% else %}
+<section class="card"><p class="empty">还没有已发布的日记。</p></section>
+{% endif %}
+{% endblock %}

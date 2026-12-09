@@ -1,0 +1,25 @@
+{% macro status_badge(status) %}
+<span class="badge badge-status-{{ status }}">{{ status }}</span>
+{% endmacro %}
+
+{% macro fidelity_badge(fidelity) %}
+<span class="badge badge-fidelity-{{ fidelity }}">{{ {'full': '原文', 'summary': '摘要', 'gist': '梗概'}.get(fidelity, fidelity) }}</span>
+{% endmacro %}
+
+{% macro scope_badge(scope) %}
+<span class="badge badge-scope-{{ scope }}">{{ scope }}</span>
+{% endmacro %}
+
+{% macro pagination(base, path, query, page, pages) %}
+{% if pages > 1 %}
+<nav class="pagination">
+  {% if page > 1 %}
+  <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page - 1 }}">上一页</a>
+  {% endif %}
+  <span class="pagination-info">第 {{ page }} / {{ pages }} 页</span>
+  {% if page < pages %}
+  <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page + 1 }}">下一页</a>
+  {% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

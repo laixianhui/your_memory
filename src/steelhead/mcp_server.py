@@ -21,9 +21,10 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 from . import __version__
+from .admin import create_admin_app
 from .config import RouteConfig, Settings, load_settings
 from .errors import (
     ProfileMismatch,
@@ -336,7 +337,7 @@ def _allowed_host_patterns(hosts: tuple[str, ...]) -> list[str]:
     return list(dict.fromkeys(patterns))
 
 
-def create_http_app(settings: Settings) -> Starlette:
+def create_http_app(settings: Settings, *, admin: bool | None = None) -> Starlette:
     route_tokens: dict[str, RouteConfig] = {}
     route_entries: list[tuple[RouteConfig, str]] = []
     for route in settings.routes:
@@ -349,7 +350,7 @@ def create_http_app(settings: Settings) -> Starlette:
         route_tokens[token] = route
         route_entries.append((route, token))
 
-    routes: list[Route] = []
+    routes: list[Route | Mount] = []
     subapps = []
     for route, token in route_entries:
         service = _service(settings, route.profile, route.maintenance)
@@ -375,6 +376,17 @@ def create_http_app(settings: Settings) -> Starlette:
             )
         )
 
+    enable_admin = settings.admin_enabled if admin is None else admin
+    if enable_admin:
+        admin_token = os.environ.get(settings.admin_token_env)
+        if not admin_token:
+            raise ValidationFailure(
+                f"missing environment variable {settings.admin_token_env} for the admin console"
+            )
+        if admin_token in route_tokens:
+            raise ValidationFailure("the admin token must differ from every MCP route token")
+        routes.append(Mount(settings.admin_base_path, app=create_admin_app(settings, admin_token)))
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         async with contextlib.AsyncExitStack() as stack:
@@ -392,6 +404,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--home", help="Steelhead home")
     parser.add_argument("--config", help="config.toml path")
     parser.add_argument("--transport", choices=["stdio", "http"], help="override server.mode")
+    parser.add_argument("--admin", action="store_true", help="force the admin console on the HTTP transport")
+    parser.add_argument("--no-admin", action="store_true", help="force the admin console off")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)
     args = parser.parse_args(argv)
@@ -400,7 +414,12 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings(home)
     transport = args.transport or settings.mode
     if transport == "http":
-        app = create_http_app(settings)
+        admin = None
+        if args.admin:
+            admin = True
+        elif args.no_admin:
+            admin = False
+        app = create_http_app(settings, admin=admin)
         uvicorn.run(
             app,
             host=args.host or settings.bind,

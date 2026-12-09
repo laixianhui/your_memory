@@ -71,3 +71,7 @@ class RedactionRejected(SteelheadError):
 
 class TaskInvalid(SteelheadError):
     code = "TASK_INVALID"
+
+
+class PolicyProtected(SteelheadError):
+    code = "POLICY_PROTECTED"

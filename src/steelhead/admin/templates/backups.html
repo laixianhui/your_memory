@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2 class="card-title">备份状态</h2>
+  <dl class="kv">
+    <dt>备份目录</dt><dd class="mono">{{ dir }}</dd>
+    <dt>默认加密</dt><dd>{{ '是' if encrypt_default else '否' }}</dd>
+    <dt>密钥</dt><dd>{% if key_present %}已配置（{{ key_path }}）{% else %}未生成，请运行 <code>steelhead backup-keygen</code>{% endif %}</dd>
+    <dt>保留份数</dt><dd>{{ retain }}</dd>
+    <dt>最近备份</dt><dd>{{ latest_at | localtime or '无' }}</dd>
+  </dl>
+  <form method="post" action="{{ base }}/backups/create">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-primary" type="submit">立即备份</button>
+  </form>
+  <p class="muted small">备份成功不等于外部备份已被清理；删除记忆后，历史备份仍可能包含原文。</p>
+</section>
+
+<section class="card">
+  <h2 class="card-title">恢复</h2>
+  <p>恢复操作不在 Web 内执行。请先停止 MCP 服务，再在本地运行：</p>
+  <pre class="content-block mono">steelhead backup-restore &lt;备份文件&gt; --yes</pre>
+</section>
+
+{% if files %}
+<section class="card">
+  <h2 class="card-title">备份列表</h2>
+  <table class="table">
+    <thead><tr><th>文件名</th><th>时间</th><th>大小</th><th>加密</th></tr></thead>
+    <tbody>
+      {% for file in files %}
+      <tr>
+        <td class="mono">{{ file.name }}</td>
+        <td>{{ file.modified_at | localtime }}</td>
+        <td>{{ file.size | filesize }}</td>
+        <td>{{ '是' if file.encrypted else '否' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% else %}
+<section class="card"><p class="empty">还没有备份文件。</p></section>
+{% endif %}
+{% endblock %}

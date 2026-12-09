@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, scope_badge, fidelity_badge, pagination %}
+{% block content %}
+<section class="card">
+  <form class="filter-bar" method="get" action="{{ base }}/memories">
+    <input class="input" type="search" name="q" value="{{ filters.query }}" placeholder="搜索正文或摘要">
+    <select class="input" name="scope">
+      <option value="">全部 scope</option>
+      {% for value in ['core', 'chat', 'work', 'diary'] %}
+      <option value="{{ value }}"{% if filters.scope == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="category">
+      <option value="">全部 category</option>
+      {% for value in ['personality', 'relationship', 'episodic', 'skill', 'expert', 'project'] %}
+      <option value="{{ value }}"{% if filters.category == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="status">
+      <option value="">全部状态</option>
+      {% for value in ['active', 'pending', 'rejected', 'superseded', 'archived', 'stale', 'deleted', 'purged'] %}
+      <option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="fidelity">
+      <option value="">全部 fidelity</option>
+      {% for value in ['full', 'summary', 'gist'] %}
+      <option value="{{ value }}"{% if filters.fidelity == value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="days">
+      <option value="">全部时间</option>
+      {% for value, label in [('7', '最近 7 天'), ('30', '最近 30 天'), ('90', '最近 90 天')] %}
+      <option value="{{ value }}"{% if days == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="sort">
+      <option value="recent"{% if sort == 'recent' %} selected{% endif %}>按时间</option>
+      <option value="importance"{% if sort == 'importance' %} selected{% endif %}>按重要度</option>
+      <option value="updated"{% if sort == 'updated' %} selected{% endif %}>按最近更新</option>
+    </select>
+    <label class="checkbox">
+      <input type="checkbox" name="include_archived" value="1"{% if filters.include_archived %} checked{% endif %}> 包含归档
+    </label>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn btn-secondary" href="{{ base }}/memories">清除</a>
+  </form>
+  <p class="muted small">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</p>
+</section>
+
+{% if items %}
+<table class="table">
+  <thead>
+    <tr>
+      <th>内容摘要</th>
+      <th>Scope</th>
+      <th>Category / Kind</th>
+      <th>状态</th>
+      <th>Fidelity</th>
+      <th>重要度</th>
+      <th>时间</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in items %}
+    <tr class="row-{{ item.status }}">
+      <td class="cell-content">
+        <a href="{{ base }}/memories/{{ item.item_id }}">{{ (item.content or '')[:160] }}</a>
+        <div class="row-meta">{{ item.item_id }}</div>
+      </td>
+      <td>{{ scope_badge(item.scope) }}</td>
+      <td>{{ item.category }} / {{ item.kind }}</td>
+      <td>{{ status_badge(item.status) }}</td>
+      <td>{{ fidelity_badge(item.fidelity) }}</td>
+      <td>{{ '%.2f'|format(item.importance) }}</td>
+      <td>{{ item.recorded_at | localtime }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{{ pagination(base, '/memories', 'q=' ~ filters.query ~ '&scope=' ~ (filters.scope or '') ~ '&category=' ~ (filters.category or '') ~ '&status=' ~ (filters.status or '') ~ '&fidelity=' ~ (filters.fidelity or '') ~ '&days=' ~ days ~ '&sort=' ~ sort ~ ('&include_archived=1' if filters.include_archived else '') ~ '&', page, pages) }}
+{% else %}
+<section class="card">
+  <p class="empty">没有符合条件的记忆。可以调整筛选条件，或通过 MCP 写入第一条记忆。</p>
+</section>
+{% endif %}
+{% endblock %}

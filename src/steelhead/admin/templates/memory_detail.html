@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, scope_badge, fidelity_badge %}
+{% block content %}
+<nav class="breadcrumb"><a href="{{ base }}/memories">记忆</a> / {{ item.item_id }}</nav>
+
+<section class="card">
+  <div class="detail-head">
+    <div class="row-badges">
+      {{ scope_badge(item.scope) }}
+      <span class="badge">{{ item.category }} / {{ item.kind }}</span>
+      {{ status_badge(item.status) }}
+      {{ fidelity_badge(item.fidelity) }}
+      {% if item.pinned %}<span class="badge badge-pinned">pinned</span>{% endif %}
+    </div>
+    <div class="detail-actions">
+      {% if actions.review %}<a class="btn btn-primary" href="{{ base }}/reviews/{{ item.item_id }}">查看审批</a>{% endif %}
+      {% if actions.restore %}
+      <button class="btn btn-primary" type="button" data-dialog="dialog-restore">恢复原文</button>
+      {% endif %}
+      {% if actions.archive %}<button class="btn btn-secondary" type="button" data-dialog="dialog-archive">归档</button>{% endif %}
+      {% if actions.gistify %}<button class="btn btn-secondary" type="button" data-dialog="dialog-gistify">梗概化</button>{% endif %}
+      {% if actions.forget %}<button class="btn btn-danger" type="button" data-dialog="dialog-forget">明确遗忘</button>{% endif %}
+      {% if actions.purge %}<button class="btn btn-danger" type="button" data-dialog="dialog-purge">物理清理</button>{% endif %}
+    </div>
+  </div>
+  <p class="muted small">归档只影响默认召回；梗概化只影响模型可见分辨率；两者都不删除本地原文。</p>
+</section>
+
+<div class="detail-grid">
+  <section class="card">
+    <h2 class="card-title">内容</h2>
+    {% if item.content %}
+    <pre class="content-block">{{ item.content }}</pre>
+    {% else %}
+    <p class="empty">该记忆没有可显示的内容。</p>
+    {% endif %}
+    {% if actions.reveal %}
+    <div class="reveal-box">
+      <button class="btn btn-secondary" type="button" id="reveal-button" data-url="{{ base }}/memories/{{ item.item_id }}/reveal" data-csrf="{{ csrf_token }}">显示原始审计文本</button>
+      <span class="muted small">原文仅供本地审计，默认不出现在页面中。</span>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">元信息</h2>
+    <dl class="kv">
+      <dt>item_id</dt><dd class="mono">{{ item.item_id }}</dd>
+      <dt>version_root</dt><dd class="mono">{{ item.version_root_id }}</dd>
+      <dt>supersedes</dt><dd class="mono">{{ item.supersedes_id or '-' }}</dd>
+      <dt>canonical_key</dt><dd class="mono">{{ item.canonical_key or '-' }}</dd>
+      <dt>recorded_at</dt><dd>{{ item.recorded_at | localtime }}</dd>
+      <dt>occurred_at</dt><dd>{{ item.occurred_at or '-' }}</dd>
+      <dt>valid_from</dt><dd>{{ item.valid_from or '-' }}</dd>
+      <dt>valid_to</dt><dd>{{ item.valid_to or '-' }}</dd>
+      <dt>importance</dt><dd>{{ '%.2f'|format(item.importance) }}</dd>
+      <dt>confidence</dt><dd>{{ '%.2f'|format(item.confidence) }}</dd>
+      <dt>sensitivity</dt><dd>{{ item.sensitivity }}</dd>
+      <dt>visibility</dt><dd>{{ item.visibility }}</dd>
+      <dt>project</dt><dd>{{ item.project or '-' }}</dd>
+      <dt>tags</dt><dd>{{ item.tags | join(', ') if item.tags else '-' }}</dd>
+      <dt>source</dt><dd class="mono">{{ item.source }}</dd>
+    </dl>
+  </section>
+</div>
+
+<div class="detail-grid">
+  <section class="card">
+    <h2 class="card-title">版本链</h2>
+    <ol class="chain">
+      {% for version in chain %}
+      <li class="chain-item{% if version.item_id == item.item_id %} current{% endif %}">
+        <a href="{{ base }}/memories/{{ version.item_id }}">{{ version.item_id | short_id }}</a>
+        {{ status_badge(version.status) }}
+        {{ fidelity_badge(version.fidelity) }}
+        <span class="row-meta">{{ version.recorded_at | localtime }}</span>
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">派生关系</h2>
+    <h3 class="sub-title">来源（derived_from）</h3>
+    {% if sources %}
+    <ul class="compact-list">
+      {% for source in sources %}
+      <li><a href="{{ base }}/memories/{{ source.item_id }}">{{ source.item_id | short_id }}</a> {{ status_badge(source.status) }} <span class="row-text">{{ (source.content or '')[:80] }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="empty">无来源记录。</p>{% endif %}
+    <h3 class="sub-title">派生记忆</h3>
+    {% if derived %}
+    <ul class="compact-list">
+      {% for child in derived %}
+      <li><a href="{{ base }}/memories/{{ child.item_id }}">{{ child.item_id | short_id }}</a> {{ status_badge(child.status) }} <span class="row-text">{{ (child.content or '')[:80] }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="empty">无派生记忆。</p>{% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2 class="card-title">事件历史</h2>
+  {% if events %}
+  <ul class="event-list">
+    {% for event in events %}
+    <li>
+      <span class="badge">{{ event.event_type }}</span>
+      <span class="row-meta">seq {{ event.seq }} · {{ event.recorded_at | localtime }}</span>
+      {% if event.purged %}<span class="badge badge-status-purged">payload 已清理</span>{% endif %}
+      <div class="row-text">{{ event.summary or '（无摘要）' }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">没有事件记录。</p>
+  {% endif %}
+</section>
+
+<dialog id="dialog-archive" class="dialog">
+  <form method="post" action="{{ base }}/memories/{{ item.item_id }}/archive">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>归档这条记忆？</h2>
+    <p>归档后，这条记忆不会进入默认召回，但正文仍然保留。</p>
+    <label class="field">
+      <span class="field-label">归档时间（可选，RFC3339）</span>
+      <input class="input" type="text" name="as_of" placeholder="2026-12-09T00:00:00Z">
+    </label>
+    {% if protections.archive_requires_force %}
+    <label class="checkbox">
+      <input type="checkbox" name="force"> 强制归档（受保护：{{ protections.reasons | join('、') }}）
+    </label>
+    {% endif %}
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button class="btn btn-primary" type="submit">归档</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-gistify" class="dialog">
+  <form method="post" action="{{ base }}/memories/{{ item.item_id }}/gistify">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>将记忆降级为摘要？</h2>
+    <ul class="notice-list">
+      <li>影响整条版本链，共 {{ chain | length }} 个版本。</li>
+      <li>原文保留在本地审计字段中。</li>
+      <li>MCP 和普通搜索只能看到摘要。</li>
+      <li>可以用“恢复原文”恢复整条链。</li>
+    </ul>
+    <label class="field">
+      <span class="field-label">摘要文本</span>
+      <textarea class="input" name="gist_text" rows="4" required></textarea>
+    </label>
+    <label class="field">
+      <span class="field-label">降级级别</span>
+      <select class="input" name="fidelity">
+        <option value="summary">summary</option>
+        <option value="gist">gist</option>
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">每版本摘要映射（可选 JSON）</span>
+      <textarea class="input mono" name="gist_by_item_id" rows="3" placeholder='{"item-id": "该版本摘要"}'></textarea>
+    </label>
+    {% if protections.gistify_requires_force %}
+    <label class="checkbox">
+      <input type="checkbox" name="force"> 强制梗概化（人格卡不参与自动梗概化）
+    </label>
+    {% endif %}
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button class="btn btn-primary" type="submit">确认梗概化</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-restore" class="dialog">
+  <form method="post" action="{{ base }}/memories/{{ item.item_id }}/restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>恢复原文？</h2>
+    <p>整条版本链会恢复为 full fidelity，模型将再次看到原文。</p>
+    <label class="field">
+      <span class="field-label">原因（可选）</span>
+      <input class="input" type="text" name="reason">
+    </label>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button class="btn btn-primary" type="submit">恢复原文</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-forget" class="dialog">
+  <form method="post" action="{{ base }}/memories/{{ item.item_id }}/forget">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>明确遗忘这条记忆？</h2>
+    <p>明确遗忘会从默认召回和历史查询中移除记忆，并影响相关派生记忆。原文可在物理清理前由本地 CLI 审计。</p>
+    <label class="field">
+      <span class="field-label">范围</span>
+      <select class="input" name="granularity">
+        <option value="chain">整条版本链</option>
+        <option value="version">仅当前版本</option>
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">原因（可选）</span>
+      <input class="input" type="text" name="reason">
+    </label>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button class="btn btn-danger" type="submit">继续遗忘</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-purge" class="dialog dialog-danger">
+  <form method="post" action="{{ base }}/memories/{{ item.item_id }}/purge">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>物理清理正文？</h2>
+    <p>物理清理只处理 Steelhead 管理的数据库、FTS、向量和派生关系。Git、云盘、离线备份和外部副本需要你自己清理。</p>
+    <p class="muted small">该操作不可通过 MCP 恢复。</p>
+    <label class="field">
+      <span class="field-label">输入 <code>PURGE</code> 或完整 item ID 以确认</span>
+      <input class="input mono" type="text" name="confirm_text" data-confirm-for="{{ item.item_id }}" autocomplete="off" required>
+    </label>
+    <label class="field">
+      <span class="field-label">原因（可选）</span>
+      <input class="input" type="text" name="reason">
+    </label>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button class="btn btn-danger" type="submit" disabled data-purge-submit>物理清理</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-raw" class="dialog">
+  <div class="raw-head">
+    <h2>原始审计文本</h2>
+    <span class="badge badge-pinned">仅本地审计</span>
+  </div>
+  <pre class="content-block" id="raw-text"></pre>
+  <div class="dialog-actions">
+    <button class="btn btn-secondary" type="button" data-close>关闭</button>
+  </div>
+</dialog>
+{% endblock %}

@@ -69,6 +69,14 @@ value_patterns = ["sk-", "ghp_", "xox[bp]-", "AKIA", "JWT", "PEM"]
 
 [consolidation]
 schedule = "daily"
+
+[admin]
+enabled = false
+base_path = "/admin"
+token_env = "STEELHEAD_ADMIN_TOKEN"
+session_ttl_minutes = 720
+cookie_secure = false
+page_size = 25
 """
 
 
@@ -135,6 +143,12 @@ class Settings:
     redaction_custom_terms: tuple[str, ...] = ()
     redaction_value_patterns: tuple[str, ...] = ()
     consolidation_schedule: str = "daily"
+    admin_enabled: bool = False
+    admin_base_path: str = "/admin"
+    admin_token_env: str = "STEELHEAD_ADMIN_TOKEN"
+    admin_session_ttl_minutes: int = 720
+    admin_cookie_secure: bool = False
+    admin_page_size: int = 25
 
     @property
     def core_review_delay_hours(self) -> int:
@@ -227,6 +241,7 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
     embeddings = config.get("embeddings", {})
     redaction = config.get("redaction", {})
     consolidation = config.get("consolidation", {})
+    admin = config.get("admin", {})
 
     if db_override is not None:
         database = Path(db_override).expanduser().resolve()
@@ -300,4 +315,10 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
         redaction_custom_terms=tuple(redaction.get("custom_terms", [])),
         redaction_value_patterns=tuple(redaction.get("value_patterns", ["sk-", "ghp_", "xox[bp]-", "AKIA", "JWT", "PEM"])),
         consolidation_schedule=str(consolidation.get("schedule", "daily")),
+        admin_enabled=bool(admin.get("enabled", False)),
+        admin_base_path=str(admin.get("base_path", "/admin")),
+        admin_token_env=str(admin.get("token_env", "STEELHEAD_ADMIN_TOKEN")),
+        admin_session_ttl_minutes=int(admin.get("session_ttl_minutes", 720)),
+        admin_cookie_secure=bool(admin.get("cookie_secure", False)),
+        admin_page_size=int(admin.get("page_size", 25)),
     )

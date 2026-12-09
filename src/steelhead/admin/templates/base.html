@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} · Steelhead</title>
+  <link rel="stylesheet" href="{{ base }}/static/admin.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">Steelhead</span>
+      <span class="brand-sub">记忆管理台</span>
+    </div>
+    <nav class="nav">
+      {% for group in nav %}
+      <div class="nav-group">
+        <div class="nav-title">{{ group.group }}</div>
+        {% for link in group.links %}
+        <a class="nav-link{% if request_path == base + link.href or (link.href != '/' and request_path.startswith(base + link.href)) %} active{% endif %}" href="{{ base }}{{ link.href }}">{{ link.label }}</a>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </nav>
+    <form class="logout" method="post" action="{{ base }}/logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-secondary btn-block" type="submit">退出登录</button>
+    </form>
+  </aside>
+  <main class="content">
+    <header class="topbar">
+      <h1 class="page-title">{{ page_title }}</h1>
+      <div class="topbar-note">人工管理台 · 非聊天入口</div>
+    </header>
+    {% for flash in flashes %}
+    <div class="alert alert-{{ flash.level }}" role="status">{{ flash.message }}</div>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+<script src="{{ base }}/static/admin.js"></script>
+</body>
+</html>
