@@ -65,7 +65,7 @@ a:hover { text-decoration: underline; }
 .nav-link:hover { background: var(--accent-soft); text-decoration: none; }
 .nav-link.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 
-.content { flex: 1; min-width: 0; padding: 24px 32px 48px; max-width: 1280px; }
+.content { flex: 1; min-width: 0; padding: 24px 32px 48px; }
 
 .topbar {
   display: flex;
@@ -170,6 +170,19 @@ a:hover { text-decoration: underline; }
   font-family: inherit;
 }
 textarea.input { height: auto; padding: 12px; line-height: 22px; }
+
+select.input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%236f7774' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px 8px;
+}
+select.input:hover { border-color: var(--accent); }
+select.input:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 16px; }
 .field-label { font-size: 13px; color: var(--ink-2); }
