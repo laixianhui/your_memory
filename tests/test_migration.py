@@ -38,9 +38,10 @@ def test_migrate_is_idempotent(tmp_path):
     db_path = tmp_path / "idempotent.sqlite"
     conn = connect(db_path)
     try:
-        assert migrate(conn) == [1]
+        expected = list(range(1, SCHEMA_VERSION + 1))
+        assert migrate(conn) == expected
         assert migrate(conn) == []
-        assert applied_versions(conn) == [1]
+        assert applied_versions(conn) == expected
     finally:
         conn.close()
 

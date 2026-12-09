@@ -1,4 +1,4 @@
-"""Local maintenance CLI.
+"""Local maintenance and inspection CLI.
 
 Global options must come before the subcommand:
     steelhead --home /path/to/home init
@@ -9,13 +9,17 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import __version__
 from .config import load_settings
 from .db import connect, healthcheck, migrate
 from .errors import SteelheadError
+from .models import EventType
 from .store import Store
+from .timeutil import UTC, format_rfc3339, resolve_time_expression
 
 
 def _json(data: object) -> str:
@@ -28,12 +32,63 @@ def _print_json(data: object) -> None:
 
 def _open_store(args: argparse.Namespace) -> Store:
     settings = load_settings(args.home, db_override=args.db)
-    return Store(settings.paths.database, busy_timeout_ms=settings.busy_timeout_ms)
+    return Store(
+        settings.paths.database,
+        busy_timeout_ms=settings.busy_timeout_ms,
+        timezone=settings.timezone,
+        fts_enabled=settings.fts_enabled,
+        review_delay_hours=settings.core_review_delay_hours,
+    )
+
+
+def _print_item(item: dict, *, full: bool = False) -> None:
+    print(f"{item['item_id']}  [{item['status']}]  {item['category']}/{item['kind']}")
+    if full:
+        print(f"  scope: {item['scope']}")
+        print(f"  version_root: {item['version_root_id']}")
+        print(f"  supersedes: {item.get('supersedes_id')}")
+        print(f"  fidelity: {item['fidelity']}")
+        print(f"  recorded: {item['recorded_at']}")
+        if item.get("occurred_at"):
+            print(f"  occurred: {item['occurred_at']}")
+        if item.get("canonical_key"):
+            print(f"  key: {item['canonical_key']}")
+    print(f"  {item.get('content') or ''}")
+
+
+def _parse_tags(value: str | None) -> list[str]:
+    if not value:
+        return []
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _scope_list(args: argparse.Namespace) -> list[str]:
+    return list(dict.fromkeys(getattr(args, "scope", None) or ["core", "chat", "work", "diary"]))
+
+
+def _parse_time_ms(value: str | None, settings) -> int | None:
+    if not value:
+        return None
+    tz = ZoneInfo(settings.timezone)
+    resolved = resolve_time_expression(value, now=datetime.now(tz=UTC), tz=tz)
+    if resolved is None or resolved.occurred_ms is None:
+        raise SteelheadError(f"cannot parse time expression: {value!r}", code="VALIDATION_ERROR")
+    return resolved.occurred_ms
+
+
+def _parse_end_time_ms(value: str | None, settings) -> int | None:
+    if not value:
+        return None
+    tz = ZoneInfo(settings.timezone)
+    resolved = resolve_time_expression(value, now=datetime.now(tz=UTC), tz=tz)
+    if resolved is None or resolved.occurred_ms is None:
+        raise SteelheadError(f"cannot parse time expression: {value!r}", code="VALIDATION_ERROR")
+    return resolved.occurred_end_ms or resolved.occurred_ms
 
 
 def cmd_init(args: argparse.Namespace) -> int:
     settings = load_settings(args.home, db_override=args.db)
-    store = Store(settings.paths.database, busy_timeout_ms=settings.busy_timeout_ms)
+    store = _open_store(args)
     try:
         report = store.health()
     finally:
@@ -88,8 +143,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     store = _open_store(args)
     try:
-        report = store.health()
-        report["counts"] = store.stats()
+        report = store.doctor()
     finally:
         store.close()
     if args.json:
@@ -102,10 +156,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"fts5:        {report['fts5']}")
         print(f"events:      {report['counts'].get('memory_events', 0)}")
         print(f"items:       {report['counts'].get('memory_items', 0)}")
-        if report["errors"]:
-            print("errors:")
-            for error in report["errors"]:
-                print(f"  - {error}")
+        for issue in report.get("issues", []):
+            print(f"issue:       [{issue['code']}] {issue['detail']}")
+        for error in report.get("errors", []):
+            print(f"error:       {error}")
         print(f"status:      {'ok' if report['ok'] else 'needs attention'}")
     return 0 if report["ok"] else 1
 
@@ -125,6 +179,256 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_remember(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        result = store.create(
+            scope=args.scope,
+            category=args.category,
+            kind=args.kind,
+            text=args.text,
+            source={"client": "cli", "conversation_id": None},
+            tags=_parse_tags(args.tags),
+            occurred_at=args.occurred_at,
+            time_precision=args.time_precision,
+            importance=args.importance,
+            pinned=args.pinned,
+            canonical_key=args.key,
+            user_confirmed=args.confirmed,
+            confirmation_message_id=args.confirmation_message_id,
+        )
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"created {result.item_id}")
+    return 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    patch: dict = {}
+    if args.patch_json:
+        try:
+            patch.update(json.loads(args.patch_json))
+        except json.JSONDecodeError as exc:
+            raise SteelheadError(f"invalid patch JSON: {exc}", code="VALIDATION_ERROR") from exc
+    if args.text is not None:
+        patch["text"] = args.text
+    if args.key is not None:
+        patch["canonical_key"] = args.key
+    if args.tags is not None:
+        patch["tags"] = _parse_tags(args.tags)
+    if args.importance is not None:
+        patch["importance"] = args.importance
+    if not patch:
+        raise SteelheadError("update requires --text, --key, --tags, --importance or --patch-json", code="VALIDATION_ERROR")
+    store = _open_store(args)
+    try:
+        result = store.update(
+            args.id,
+            patch,
+            expected_version=args.expected_version,
+            source={"client": "cli"},
+            user_confirmed=args.confirmed,
+            confirmation_message_id=args.confirmation_message_id,
+        )
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"updated {result.item_id}")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        items = store.search(
+            args.query,
+            scopes=_scope_list(args),
+            category=args.category,
+            include_archived=args.include_archived,
+            limit=args.limit,
+        )
+    finally:
+        store.close()
+    if args.json:
+        _print_json({"items": items})
+    else:
+        if not items:
+            print("no matches")
+        for item in items:
+            _print_item(item)
+    return 0
+
+
+def cmd_timeline(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    store = _open_store(args)
+    try:
+        items = store.timeline(
+            scopes=_scope_list(args),
+            start_ms=_parse_time_ms(args.start, settings),
+            end_ms=_parse_end_time_ms(args.end, settings),
+            category=args.category,
+            include_archived=args.include_archived,
+            limit=args.limit,
+        )
+    finally:
+        store.close()
+    if args.json:
+        _print_json({"items": items})
+    else:
+        if not items:
+            print("timeline is empty")
+        for item in items:
+            _print_item(item)
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        if args.history:
+            data = {"items": store.history(args.id, raw=args.raw)}
+        else:
+            data = {"item": store.get_item(args.id, raw=args.raw)}
+    finally:
+        store.close()
+    if args.json:
+        _print_json(data)
+    elif args.history:
+        for item in data["items"]:
+            _print_item(item, full=True)
+    else:
+        _print_item(data["item"], full=True)
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        result = store.review(args.id, approve=args.approve, reviewer=args.reviewer, reason=args.reason)
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"reviewed {args.id}: {'approved' if args.approve else 'rejected'}")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        result = store.restore(args.id, reason=args.reason)
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"restored {args.id}")
+    return 0
+
+
+def cmd_forget(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        result = store.forget(args.id, granularity=args.granularity, reason=args.reason)
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"forgot {args.id} ({args.granularity})")
+    return 0
+
+
+def cmd_purge(args: argparse.Namespace) -> int:
+    if not args.yes:
+        raise SteelheadError("purge is destructive; pass --yes after running forget", code="VALIDATION_ERROR")
+    store = _open_store(args)
+    try:
+        result = store.purge(args.id, reason=args.reason)
+    finally:
+        store.close()
+    payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
+    _print_json(payload) if args.json else print(f"purged {args.id}")
+    return 0
+
+
+def cmd_pending(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        items = store.pending_reviews()
+    finally:
+        store.close()
+    if args.json:
+        _print_json({"items": items})
+    else:
+        if not items:
+            print("no pending reviews")
+        for item in items:
+            _print_item(item, full=True)
+    return 0
+
+
+def cmd_rebuild(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        stats = store.rebuild()
+    finally:
+        store.close()
+    _print_json({"ok": True, **stats}) if args.json else print("rebuilt: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
+    return 0
+
+
+def cmd_index_rebuild(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        if args.fts_only:
+            count = store.rebuild_fts()
+            payload = {"ok": True, "fts": count}
+        else:
+            payload = {"ok": True, **store.rebuild()}
+    finally:
+        store.close()
+    _print_json(payload) if args.json else print(_json(payload))
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    destination = Path(args.to) if args.to else settings.paths.backups / f"steelhead-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}.sqlite"
+    store = _open_store(args)
+    try:
+        path = store.backup(destination)
+    finally:
+        store.close()
+    _print_json({"ok": True, "backup": str(path)}) if args.json else print(f"backup written: {path}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    destination = Path(args.out) if args.out else settings.paths.exports / "events.jsonl"
+    store = _open_store(args)
+    try:
+        path = store.export_events(destination)
+    finally:
+        store.close()
+    _print_json({"ok": True, "export": str(path)}) if args.json else print(f"events exported: {path}")
+    return 0
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    store = _open_store(args)
+    try:
+        items = store.search("", scopes=["core"], category="personality", limit=20)
+    finally:
+        store.close()
+    if args.json:
+        _print_json({"items": items})
+    else:
+        if not items:
+            print("no personality memories")
+        for item in items:
+            _print_item(item, full=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="steelhead", description="Steelhead local memory kernel")
     parser.add_argument("--home", help="Steelhead home directory (default: $STEELHEAD_HOME or ~/Steelhead)")
@@ -132,25 +436,147 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"steelhead {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    init_parser = sub.add_parser("init", help="create directories, config and database")
-    init_parser.add_argument("--json", action="store_true")
-    init_parser.set_defaults(func=cmd_init)
+    p = sub.add_parser("init", help="create directories, config and database")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_init)
 
-    migrate_parser = sub.add_parser("migrate", help="apply pending SQLite migrations")
-    migrate_parser.add_argument("--json", action="store_true")
-    migrate_parser.set_defaults(func=cmd_migrate)
+    p = sub.add_parser("migrate", help="apply pending SQLite migrations")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_migrate)
 
-    doctor_parser = sub.add_parser("doctor", help="check schema, WAL, FTS5 and integrity")
-    doctor_parser.add_argument("--json", action="store_true")
-    doctor_parser.set_defaults(func=cmd_doctor)
+    p = sub.add_parser("doctor", help="check schema, WAL, FTS5, integrity and memory invariants")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_doctor)
 
-    info_parser = sub.add_parser("info", help="show resolved paths and settings")
-    info_parser.set_defaults(func=cmd_info)
+    p = sub.add_parser("info", help="show resolved paths and settings")
+    p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("remember", help="create a memory")
+    p.add_argument("--scope", required=True)
+    p.add_argument("--category", required=True)
+    p.add_argument("--kind", required=True)
+    p.add_argument("--text", required=True)
+    p.add_argument("--tags")
+    p.add_argument("--key")
+    p.add_argument("--occurred-at")
+    p.add_argument("--time-precision", default="unknown")
+    p.add_argument("--importance", type=float, default=0.5)
+    p.add_argument("--pinned", action="store_true")
+    p.add_argument("--confirmed", action="store_true")
+    p.add_argument("--confirmation-message-id")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_remember)
+
+    p = sub.add_parser("update", help="create a new memory version")
+    p.add_argument("id")
+    p.add_argument("--text")
+    p.add_argument("--key")
+    p.add_argument("--tags")
+    p.add_argument("--importance", type=float)
+    p.add_argument("--expected-version", type=int)
+    p.add_argument("--patch-json")
+    p.add_argument("--confirmed", action="store_true")
+    p.add_argument("--confirmation-message-id")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("search", help="search memories")
+    p.add_argument("query")
+    p.add_argument("--scope", action="append")
+    p.add_argument("--category")
+    p.add_argument("--include-archived", action="store_true")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("timeline", help="show a memory timeline")
+    p.add_argument("--scope", action="append")
+    p.add_argument("--category")
+    p.add_argument("--from", dest="start")
+    p.add_argument("--to", dest="end")
+    p.add_argument("--include-archived", action="store_true")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_timeline)
+
+    p = sub.add_parser("show", help="show a memory or its version history")
+    p.add_argument("id")
+    p.add_argument("--raw", action="store_true", help="show original text even when gistified")
+    p.add_argument("--history", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("review", help="approve or reject a pending core memory")
+    p.add_argument("id")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--approve", action="store_true")
+    group.add_argument("--reject", action="store_true")
+    p.add_argument("--reviewer", default="local-user")
+    p.add_argument("--reason")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser("restore", help="restore the whole version chain to full fidelity")
+    p.add_argument("id")
+    p.add_argument("--reason")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("forget", help="mark a memory chain or version as forgotten")
+    p.add_argument("id")
+    p.add_argument("--granularity", choices=["chain", "version"], default="chain")
+    p.add_argument("--reason")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_forget)
+
+    p = sub.add_parser("purge", help="physically purge a deleted chain")
+    p.add_argument("id")
+    p.add_argument("--reason")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_purge)
+
+    p = sub.add_parser("pending", help="list pending core reviews")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_pending)
+
+    p = sub.add_parser("profile", help="show personality memories")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_profile)
+
+    p = sub.add_parser("rebuild", help="rebuild all materialized views in place")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_rebuild)
+
+    p = sub.add_parser("index", help="index maintenance")
+    index_sub = p.add_subparsers(dest="index_command", required=True)
+    ip = index_sub.add_parser("rebuild", help="rebuild derived indexes")
+    ip.add_argument("--fts-only", action="store_true")
+    ip.add_argument("--json", action="store_true")
+    ip.set_defaults(func=cmd_index_rebuild)
+
+    p = sub.add_parser("backup", help="create an online SQLite backup")
+    p.add_argument("--to")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("export", help="export events")
+    export_sub = p.add_subparsers(dest="export_command", required=True)
+    ep = export_sub.add_parser("events", help="export memory_events as JSONL")
+    ep.add_argument("--out")
+    ep.add_argument("--json", action="store_true")
+    ep.set_defaults(func=cmd_export)
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

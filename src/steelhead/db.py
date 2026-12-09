@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from .errors import DatabaseIntegrity
 from .timeutil import UTC, format_rfc3339
 
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
-MIGRATION_RE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
+MIGRATION_RE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.(sql|py)$")
 
 REQUIRED_TABLES = (
     "meta",
@@ -25,18 +26,26 @@ REQUIRED_TABLES = (
     "schema_migrations",
 )
 
+REQUIRED_COLUMNS = {
+    "memory_items": {"visibility", "project"},
+    "maintenance_tasks": {"result_json", "error_json"},
+}
+
 
 @dataclass(frozen=True)
 class Migration:
     version: int
     name: str
     path: Path
+    kind: str
 
 
 def discover_migrations(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
     migrations: list[Migration] = []
     seen: set[int] = set()
-    for path in sorted(directory.glob("*.sql")):
+    for path in sorted(directory.iterdir()):
+        if path.suffix not in {".sql", ".py"}:
+            continue
         match = MIGRATION_RE.match(path.name)
         if not match:
             raise DatabaseIntegrity(f"invalid migration filename: {path.name}")
@@ -44,7 +53,7 @@ def discover_migrations(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
         if version in seen:
             raise DatabaseIntegrity(f"duplicate migration version: {version}")
         seen.add(version)
-        migrations.append(Migration(version=version, name=match.group(2), path=path))
+        migrations.append(Migration(version=version, name=match.group(2), path=path, kind=match.group(3)))
     if not migrations:
         raise DatabaseIntegrity(f"no migrations found in {directory}")
     expected = list(range(1, migrations[-1].version + 1))
@@ -101,25 +110,49 @@ def _sql_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _load_python_migration(path: Path):
+    module_name = f"steelhead_migration_{path.stem}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise DatabaseIntegrity(f"cannot load migration {path.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not hasattr(module, "apply"):
+        raise DatabaseIntegrity(f"Python migration {path.name} has no apply(conn)")
+    return module
+
+
 def _apply_migration(conn: sqlite3.Connection, migration: Migration) -> None:
-    sql = migration.path.read_text(encoding="utf-8").strip()
     applied_at = format_rfc3339(datetime.now(tz=UTC))
-    script = (
-        "BEGIN IMMEDIATE;\n"
-        + sql
-        + "\nINSERT INTO schema_migrations(version, name, applied_at) VALUES ("
-        + str(migration.version)
-        + ", "
-        + _sql_literal(migration.name)
-        + ", "
-        + _sql_literal(applied_at)
-        + ");\nCOMMIT;"
-    )
     try:
-        conn.executescript(script)
-    except sqlite3.Error as exc:
+        if migration.kind == "sql":
+            sql = migration.path.read_text(encoding="utf-8").strip()
+            script = (
+                "BEGIN IMMEDIATE;\n"
+                + sql
+                + "\nINSERT INTO schema_migrations(version, name, applied_at) VALUES ("
+                + str(migration.version)
+                + ", "
+                + _sql_literal(migration.name)
+                + ", "
+                + _sql_literal(applied_at)
+                + ");\nCOMMIT;"
+            )
+            conn.executescript(script)
+        else:
+            module = _load_python_migration(migration.path)
+            conn.execute("BEGIN IMMEDIATE")
+            module.apply(conn)
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
+                (migration.version, migration.name, applied_at),
+            )
+            conn.execute("COMMIT")
+    except Exception as exc:
         if conn.in_transaction:
             conn.rollback()
+        if isinstance(exc, DatabaseIntegrity):
+            raise
         raise DatabaseIntegrity(f"migration {migration.version:03d}_{migration.name} failed: {exc}") from exc
 
 
@@ -159,6 +192,13 @@ def check_integrity(conn: sqlite3.Connection) -> str:
     return result
 
 
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
 def healthcheck(conn: sqlite3.Connection, *, expected_migrations: list[Migration] | None = None) -> dict:
     migrations = expected_migrations or discover_migrations()
     errors: list[str] = []
@@ -173,6 +213,16 @@ def healthcheck(conn: sqlite3.Connection, *, expected_migrations: list[Migration
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     }
     missing_tables = [name for name in REQUIRED_TABLES if name not in tables]
+
+    missing_columns: dict[str, list[str]] = {}
+    for table, expected_columns in REQUIRED_COLUMNS.items():
+        if table not in tables:
+            continue
+        actual_columns = _table_columns(conn, table)
+        missing = sorted(expected_columns - actual_columns)
+        if missing:
+            missing_columns[table] = missing
+            errors.append(f"missing columns in {table}: {missing}")
 
     journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
     if journal_mode != "wal":
@@ -204,7 +254,7 @@ def healthcheck(conn: sqlite3.Connection, *, expected_migrations: list[Migration
         errors.append(f"missing tables: {missing_tables}")
 
     return {
-        "ok": not errors and not missing_tables,
+        "ok": not errors and not missing_tables and not missing_columns,
         "sqlite_version": sqlite3.sqlite_version,
         "schema_version": applied[-1] if applied else 0,
         "expected_schema_version": SCHEMA_VERSION,
@@ -218,6 +268,7 @@ def healthcheck(conn: sqlite3.Connection, *, expected_migrations: list[Migration
             "unknown": unexpected_migrations,
         },
         "missing_tables": missing_tables,
+        "missing_columns": missing_columns,
         "counts": counts,
         "errors": errors,
     }
