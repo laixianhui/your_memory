@@ -707,12 +707,12 @@ Steelhead 只保证在自己的数据目录和数据库备份中按要求清理�
 ```text
 memory_session_start(first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
-                tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
+                tags?, project?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
-memory_recall(session_id, query, scope?, category?, time_range?, mode?, include_archived?, limit?)
-memory_timeline(session_id, from?, to?, scope?, category?, limit?)
+memory_recall(session_id, query, scope?, category?, project?, time_range?, mode?, include_archived?, limit?)
+memory_timeline(session_id, from?, to?, scope?, category?, project?, limit?)
 memory_history(session_id, id)
-memory_update(session_id, id, expected_version?, patch)
+memory_update(session_id, id, expected_version?, patch, project?)
 memory_forget(session_id, id, granularity?, reason?)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
@@ -735,6 +735,7 @@ maintenance_submit(session_id, task_id, result)
 - `memory_forget` 默认删除整条版本链，并级联标记派生记忆；
 - `memory_purge` 只通过本地 CLI 执行，不暴露给模型；
 - 写 `core` 必须带 `user_confirmed=true`，并经过人工审批；`core_review_delay_hours` 只用于提醒；
+- `project` 是记忆的精确项目过滤字段；`memory_recall` 中只有显式时间范围或查询内含时间关键字时才进入时间优先流程；
 - 每个 MCP 客户端配置一个 profile；
 - chat profile 只能访问 `core`、`chat` 和只读 `diary`；
 - work profile 只能访问 `core`、`work` 和可写 `diary`；

@@ -238,3 +238,37 @@ def derive_time_fields(
         "time_precision": precision,
         "time_phrase": phrase,
     }
+
+
+_TIME_HINT = re.compile(
+    r"(?P<expr>"
+    r"\d{4}-\d{2}-\d{2}"
+    r"|上个月|这个月|本月|上周|本周|这周|今天|昨天|前天|今年|去年"
+    r"|today|yesterday|this week|last week|this month|last month|this year|last year"
+    r"|\d+\s*(?:天|周|个月)前"
+    r")",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class TimeHint:
+    expression: str
+    resolved: ResolvedTime
+    cleaned_query: str
+
+
+def find_time_expression(text: str | None, *, now: datetime, tz: ZoneInfo) -> TimeHint | None:
+    """Extract the first supported time phrase from a natural-language query."""
+
+    if not text:
+        return None
+    match = _TIME_HINT.search(text)
+    if match is None:
+        return None
+    expression = match.group("expr")
+    resolved = resolve_time_expression(expression, now=now, tz=tz)
+    if resolved is None or resolved.occurred_ms is None:
+        return None
+    cleaned = (text[: match.start()] + " " + text[match.end() :]).strip(" \t\r\n，,。.?!？")
+    return TimeHint(expression=expression, resolved=resolved, cleaned_query=cleaned)

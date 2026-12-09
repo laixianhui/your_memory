@@ -1159,6 +1159,9 @@ class Store:
         *,
         scopes: Sequence[str],
         category: str | None = None,
+        project: str | None = None,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
         include_archived: bool = False,
         limit: int = 20,
         now_ms: int | None = None,
@@ -1170,36 +1173,44 @@ class Store:
             statuses.append("archived")
         scope_ph = ",".join("?" for _ in scopes)
         status_ph = ",".join("?" for _ in statuses)
+        conditions = [
+            f"i.scope IN ({scope_ph})",
+            f"i.status IN ({status_ph})",
+        ]
         params: list[Any] = [*scopes, *statuses]
-        category_sql = ""
         if category:
-            category_sql = " AND i.category=?"
+            conditions.append("i.category=?")
+            params.append(category)
+        if project:
+            conditions.append("i.project=?")
+            params.append(project)
+        if start_ms is not None:
+            conditions.append("COALESCE(i.occurred_end_ms, i.occurred_ms, i.sort_ms)>=?")
+            params.append(start_ms)
+        if end_ms is not None:
+            conditions.append("COALESCE(i.occurred_ms, i.sort_ms)<=?")
+            params.append(end_ms)
+        where = " AND ".join(conditions)
         match = build_match_query(query) if self.fts_enabled and not is_single_character_query(query) else None
         if match:
             sql = (
                 "SELECT i.*, bm25(memory_fts) AS rank FROM memory_fts f "
                 "JOIN memory_items i ON i.item_id=f.item_id "
-                f"WHERE memory_fts MATCH ? AND i.scope IN ({scope_ph}) AND i.status IN ({status_ph})"
-                + category_sql
-                + " ORDER BY rank ASC, i.sort_ms DESC, i.updated_event_seq DESC LIMIT ?"
+                f"WHERE memory_fts MATCH ? AND {where} "
+                "ORDER BY rank ASC, i.sort_ms DESC, i.updated_event_seq DESC LIMIT ?"
             )
-            args: list[Any] = [match, *params]
-            if category:
-                args.append(category)
-            args.append(limit)
+            args: list[Any] = [match, *params, limit]
         else:
             pattern = "%" + escape_like(query) + "%"
+            like_conditions = conditions + [
+                "COALESCE(CASE WHEN i.fidelity='full' THEN i.text ELSE i.gist_text END,'') LIKE ? ESCAPE '\\'"
+            ]
             sql = (
                 "SELECT i.*, NULL AS rank FROM memory_items i "
-                f"WHERE i.scope IN ({scope_ph}) AND i.status IN ({status_ph})"
-                + category_sql
-                + " AND COALESCE(CASE WHEN i.fidelity='full' THEN i.text ELSE i.gist_text END,'') LIKE ? ESCAPE '\\'"
-                + " ORDER BY i.sort_ms DESC, i.updated_event_seq DESC LIMIT ?"
+                f"WHERE {' AND '.join(like_conditions)} "
+                "ORDER BY i.sort_ms DESC, i.updated_event_seq DESC LIMIT ?"
             )
-            args = [*params]
-            if category:
-                args.append(category)
-            args.extend([pattern, limit])
+            args = [*params, pattern, limit]
         rows = self.conn.execute(sql, args).fetchall()
         return [self._item_to_dict(row) | {"rank": row["rank"]} for row in rows]
 
@@ -1210,6 +1221,7 @@ class Store:
         start_ms: int | None = None,
         end_ms: int | None = None,
         category: str | None = None,
+        project: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
@@ -1232,6 +1244,9 @@ class Store:
         if category:
             sql += " AND category=?"
             args.append(category)
+        if project:
+            sql += " AND project=?"
+            args.append(project)
         sql += " ORDER BY sort_ms DESC, updated_event_seq DESC LIMIT ?"
         args.append(limit)
         return [self._item_to_dict(row) for row in self.conn.execute(sql, args).fetchall()]

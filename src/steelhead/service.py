@@ -28,7 +28,7 @@ from .models import EventType
 from .redaction import redact_diary_fields
 from .store import Store
 from .taxonomy import PERSONALITY_CARD_KEY
-from .timeutil import UTC, format_rfc3339, parse_rfc3339, resolve_time_expression
+from .timeutil import UTC, find_time_expression, format_rfc3339, parse_rfc3339, resolve_time_expression
 from .tokens import count_tokens, truncate_tokens
 from .vector import VectorIndex
 
@@ -281,6 +281,7 @@ class MemoryService:
         valid_from: str | None = None,
         time_precision: str = "unknown",
         tags: list[str] | None = None,
+        project: str | None = None,
         importance: float = 0.5,
         emotional_salience: float = 0.0,
         pinned: bool = False,
@@ -302,6 +303,7 @@ class MemoryService:
             valid_from=valid_from,
             time_precision=time_precision,
             tags=tags or [],
+            project=project,
             importance=importance,
             emotional_salience=emotional_salience,
             pinned=pinned,
@@ -368,6 +370,7 @@ class MemoryService:
         query: str = "",
         scope: str | None = None,
         category: str | None = None,
+        project: str | None = None,
         time_range: Any = None,
         mode: str = "auto",
         include_archived: bool = False,
@@ -382,53 +385,60 @@ class MemoryService:
         requested_mode = mode or "auto"
         if requested_mode == "semantic" and (not self.settings.embeddings_enabled or self.vector is None):
             raise ModeUnavailable("semantic mode is unavailable; enable embeddings in config")
-        if requested_mode == "auto":
-            requested_mode = "keyword"
         limit = max(1, min(int(limit), 100))
+
+        effective_query = query or ""
+        time_hint = None
+        if time_range is None and effective_query:
+            time_hint = find_time_expression(effective_query, now=self.store._now(), tz=self.tz)
+            if time_hint is not None:
+                time_range = {"from": time_hint.expression, "to": time_hint.expression}
+                effective_query = time_hint.cleaned_query
+        time_detected = time_hint is not None or time_range is not None
         start_ms, end_ms = self._parse_range(time_range)
+
+        if requested_mode == "auto":
+            requested_mode = "timeline" if time_detected and not effective_query else "keyword"
+
         if requested_mode == "timeline":
             items = self.store.timeline(
                 scopes=scopes,
                 start_ms=start_ms,
                 end_ms=end_ms,
                 category=category,
+                project=project,
                 include_archived=include_archived,
                 limit=limit,
             )
         elif requested_mode == "semantic":
             items = self.vector.search(
-                query,
+                effective_query,
                 scopes=scopes,
                 category=category,
+                project=project,
+                start_ms=start_ms,
+                end_ms=end_ms,
                 include_archived=include_archived,
                 limit=limit,
             )
         else:
             items = self.store.search(
-                query,
+                effective_query,
                 scopes=scopes,
                 category=category,
+                project=project,
+                start_ms=start_ms,
+                end_ms=end_ms,
                 include_archived=include_archived,
                 limit=limit,
             )
-            if start_ms is not None or end_ms is not None:
-                items = [
-                    item for item in items
-                    if (start_ms is None or int(item["sort_ms"]) >= start_ms)
-                    and (end_ms is None or int(item["sort_ms"]) <= end_ms)
-                ]
             if requested_mode == "current":
                 now_ms = int(self.store._now().timestamp() * 1000)
                 items = [
                     item for item in items
                     if item["valid_to_ms"] is None or int(item["valid_to_ms"]) > now_ms
                 ]
-        if start_ms is not None or end_ms is not None:
-            items = [
-                item for item in items
-                if (start_ms is None or int(item["sort_ms"]) >= start_ms)
-                and (end_ms is None or int(item["sort_ms"]) <= end_ms)
-            ]
+
         now_ms = int(self.store._now().timestamp() * 1000)
         for item in items:
             if requested_mode == "semantic" and item.get("why") == "语义相似度":
@@ -436,7 +446,19 @@ class MemoryService:
             score, why = self._score(item, now_ms, requested_mode)
             item["score"] = score
             item["why"] = why
-        return self._attach_bootstrap({"items": items, "mode": requested_mode, "next_cursor": None}, sid, bootstrap)
+
+        payload = {
+            "items": items,
+            "mode": requested_mode,
+            "next_cursor": None,
+            "project": project,
+            "time_keyword_detected": bool(time_hint),
+            "time_range_applied": time_detected,
+            "effective_query": effective_query,
+        }
+        if time_hint is not None:
+            payload["time_expression"] = time_hint.expression
+        return self._attach_bootstrap(payload, sid, bootstrap)
 
     def memory_timeline(
         self,
@@ -446,6 +468,7 @@ class MemoryService:
         to_time: str | None = None,
         scope: str | None = None,
         category: str | None = None,
+        project: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
     ) -> dict:
@@ -461,10 +484,11 @@ class MemoryService:
             start_ms=start_ms,
             end_ms=end_ms,
             category=category,
+            project=project,
             include_archived=include_archived,
             limit=max(1, min(int(limit), 200)),
         )
-        return self._attach_bootstrap({"items": items, "next_cursor": None}, sid, bootstrap)
+        return self._attach_bootstrap({"items": items, "next_cursor": None, "project": project}, sid, bootstrap)
 
     def memory_history(self, *, session_id: str | None = None, item_id: str) -> dict:
         sid, bootstrap = self._ensure_session(session_id)
@@ -479,6 +503,7 @@ class MemoryService:
         item_id: str,
         expected_version: int | None = None,
         patch: dict[str, Any] | None = None,
+        project: str | None = None,
         user_confirmed: bool = False,
         confirmation_message_id: str | None = None,
     ) -> dict:
@@ -486,6 +511,8 @@ class MemoryService:
         target = self.store.get_item(item_id)
         self.check_write_scope(target["scope"])
         patch = dict(patch or {})
+        if project is not None:
+            patch["project"] = project
         confirmed = bool(user_confirmed or patch.pop("_user_confirmed", False))
         confirmation = confirmation_message_id or patch.pop("_confirmation_message_id", None)
         result = self.store.update(

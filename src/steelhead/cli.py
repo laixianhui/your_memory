@@ -195,6 +195,7 @@ def cmd_remember(args: argparse.Namespace) -> int:
             text=args.text,
             source={"client": "cli", "conversation_id": None},
             tags=_parse_tags(args.tags),
+            project=args.project,
             occurred_at=args.occurred_at,
             time_precision=args.time_precision,
             importance=args.importance,
@@ -225,6 +226,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         patch["tags"] = _parse_tags(args.tags)
     if args.importance is not None:
         patch["importance"] = args.importance
+    if args.project is not None:
+        patch["project"] = args.project
     if not patch:
         raise SteelheadError("update requires --text, --key, --tags, --importance or --patch-json", code="VALIDATION_ERROR")
     store = _open_store(args)
@@ -251,6 +254,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             args.query,
             scopes=_scope_list(args),
             category=args.category,
+            project=args.project,
             include_archived=args.include_archived,
             limit=args.limit,
         )
@@ -275,6 +279,7 @@ def cmd_timeline(args: argparse.Namespace) -> int:
             start_ms=_parse_time_ms(args.start, settings),
             end_ms=_parse_end_time_ms(args.end, settings),
             category=args.category,
+            project=args.project,
             include_archived=args.include_archived,
             limit=args.limit,
         )
@@ -606,6 +611,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", required=True)
     p.add_argument("--text", required=True)
     p.add_argument("--tags")
+    p.add_argument("--project")
     p.add_argument("--key")
     p.add_argument("--occurred-at")
     p.add_argument("--time-precision", default="unknown")
@@ -619,6 +625,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("update", help="create a new memory version")
     p.add_argument("id")
     p.add_argument("--text")
+    p.add_argument("--project")
     p.add_argument("--key")
     p.add_argument("--tags")
     p.add_argument("--importance", type=float)
@@ -633,6 +640,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("query")
     p.add_argument("--scope", action="append")
     p.add_argument("--category")
+    p.add_argument("--project")
     p.add_argument("--include-archived", action="store_true")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--json", action="store_true")
@@ -641,6 +649,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("timeline", help="show a memory timeline")
     p.add_argument("--scope", action="append")
     p.add_argument("--category")
+    p.add_argument("--project")
     p.add_argument("--from", dest="start")
     p.add_argument("--to", dest="end")
     p.add_argument("--include-archived", action="store_true")

@@ -138,6 +138,9 @@ class VectorIndex:
         *,
         scopes: Sequence[str],
         category: str | None = None,
+        project: str | None = None,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
         include_archived: bool = False,
         limit: int = 20,
     ) -> list[dict]:
@@ -149,6 +152,9 @@ class VectorIndex:
             "",
             scopes=scopes,
             category=category,
+            project=project,
+            start_ms=start_ms,
+            end_ms=end_ms,
             include_archived=include_archived,
             limit=1000,
         )

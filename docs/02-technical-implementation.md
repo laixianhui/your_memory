@@ -704,12 +704,12 @@ steelhead-mcp --profile work --maintenance
 ```text
 memory_session_start(first_message?, budget_tokens?)
 memory_remember(session_id, scope, category, kind, text, occurred_at?, valid_from?, time_precision?,
-                tags?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
+                tags?, project?, importance?, emotional_salience?, pinned?, source?, canonical_key?,
                 user_confirmed?, confirmation_message_id?)
-memory_recall(session_id, query, scope?, category?, time_range?, mode?, include_archived?, limit?)
-memory_timeline(session_id, from?, to?, scope?, category?, limit?)
+memory_recall(session_id, query, scope?, category?, project?, time_range?, mode?, include_archived?, limit?)
+memory_timeline(session_id, from?, to?, scope?, category?, project?, limit?)
 memory_history(session_id, id)
-memory_update(session_id, id, expected_version?, patch)
+memory_update(session_id, id, expected_version?, patch, project?)
 memory_forget(session_id, id, granularity?, reason?)
 memory_profile(session_id)
 memory_session_end(session_id, summary?, open_loops?, used_ids?)
@@ -769,9 +769,14 @@ V1：
 - “现在/目前/还喜欢吗”：`current`；
 - 其他：`keyword`；
 - `mode=semantic` 未启用向量时返回 `MODE_UNAVAILABLE`；
-- `mode=auto` 在 V1 路由到 `keyword`，并在 `why` 中注明。
+- `mode=auto` 在 V1 路由到 `keyword`，并在 `why` 中注明；
+- 如果 `query` 内含受支持的时间关键字（今天、昨天、上周、本月、2026-12-01 等）且没有显式 `time_range`，`memory_recall` 会自动提取时间范围；
+- 提取后如果只剩时间关键字，使用 time-first 的 timeline 流程；如果还有关键词，使用 keyword + time 的流程；
+- 没有时间关键字且没有 `time_range` 时，保持原来的 keyword 检索流程；
+- `project` 对所有 `memory_recall` / `memory_timeline` 查询生效，并在 SQL 的 `LIMIT` 之前过滤 `memory_items.project`；
+- `memory_timeline` 的实现参数名为 `from_time` / `to_time`。
 
-服务端负责 scope、category、状态和时间过滤，模型不能自己决定 scope。
+服务端负责 scope、category、project、状态和时间过滤，模型不能自己决定 scope。
 
 ### 9.5 会话启动、人格优先与维护模式
 

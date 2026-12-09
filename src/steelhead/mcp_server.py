@@ -71,7 +71,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
     def memory_session_start(first_message: str | None = None, budget_tokens: int | None = None) -> dict:
         return _guard(lambda: service.memory_session_start(first_message, budget_tokens))
 
-    @server.tool(name="memory_remember", description="Write a memory. Scope must be allowed by the fixed profile.")
+    @server.tool(name="memory_remember", description="Write a memory; project is an optional exact project filter.")
     def memory_remember(
         session_id: str | None = None,
         scope: str = "chat",
@@ -82,6 +82,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
         valid_from: str | None = None,
         time_precision: str = "unknown",
         tags: list[str] | None = None,
+        project: str | None = None,
         importance: float = 0.5,
         emotional_salience: float = 0.0,
         pinned: bool = False,
@@ -101,6 +102,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
                 valid_from=valid_from,
                 time_precision=time_precision,
                 tags=tags,
+                project=project,
                 importance=importance,
                 emotional_salience=emotional_salience,
                 pinned=pinned,
@@ -111,12 +113,13 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
             )
         )
 
-    @server.tool(name="memory_recall", description="Recall memories by keyword, current state, timeline or semantic mode.")
+    @server.tool(name="memory_recall", description="Recall memories; time keywords auto-activate a time-range filter and project is an exact optional filter.")
     def memory_recall(
         session_id: str | None = None,
         query: str = "",
         scope: str | None = None,
         category: str | None = None,
+        project: str | None = None,
         time_range: dict | None = None,
         mode: str = "auto",
         include_archived: bool = False,
@@ -128,6 +131,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
                 query=query,
                 scope=scope,
                 category=category,
+                project=project,
                 time_range=time_range,
                 mode=mode,
                 include_archived=include_archived,
@@ -135,13 +139,14 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
             )
         )
 
-    @server.tool(name="memory_timeline", description="Return a chronological memory timeline.")
+    @server.tool(name="memory_timeline", description="Return a chronological timeline, optionally filtered by project.")
     def memory_timeline(
         session_id: str | None = None,
         from_time: str | None = None,
         to_time: str | None = None,
         scope: str | None = None,
         category: str | None = None,
+        project: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
     ) -> dict:
@@ -152,6 +157,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
                 to_time=to_time,
                 scope=scope,
                 category=category,
+                project=project,
                 include_archived=include_archived,
                 limit=limit,
             )
@@ -161,12 +167,13 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
     def memory_history(session_id: str | None = None, item_id: str = "") -> dict:
         return _guard(lambda: service.memory_history(session_id=session_id, item_id=item_id))
 
-    @server.tool(name="memory_update", description="Create a new memory version.")
+    @server.tool(name="memory_update", description="Create a new memory version; project can be changed.")
     def memory_update(
         session_id: str | None = None,
         item_id: str = "",
         expected_version: int | None = None,
         patch: dict | None = None,
+        project: str | None = None,
         user_confirmed: bool = False,
         confirmation_message_id: str | None = None,
     ) -> dict:
@@ -176,6 +183,7 @@ def build_server(service: MemoryService, *, maintenance: bool = False) -> MCPSer
                 item_id=item_id,
                 expected_version=expected_version,
                 patch=patch or {},
+                project=project,
                 user_confirmed=user_confirmed,
                 confirmation_message_id=confirmation_message_id,
             )
