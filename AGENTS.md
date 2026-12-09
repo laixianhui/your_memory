@@ -36,13 +36,14 @@ Milestone 0–4 的首版实现已完成：
 - 维护任务队列、人格卡与反思；
 - 开发日记解析、脱敏与可见性；
 - Fernet 加密备份与恢复；
-- 可选向量存储和 `mode=semantic`（默认关闭）。
+- 可选向量存储和 `mode=semantic`（默认关闭）；
+- 人工使用的 Web 管理台（默认关闭，与 MCP HTTP 同进程挂载）。
 
 尚未自动化或需要环境操作：
 
 - 实际 Tailscale / systemd / NSSM 部署；
 - 真实 bge-m3 模型下载与向量质量评估；
-- Web UI（当前为 CLI + MCP）；
+- 管理台的长期可用性验证（真实浏览器、真实数据）；
 - 长期性能基准和真实使用数据调优。
 
 - 已有文档：
@@ -50,10 +51,11 @@ Milestone 0–4 的首版实现已完成：
   - `docs/02-technical-implementation.md`：技术落地方案；
   - `docs/steelhead.md`：Mermaid 架构图；
   - `docs/04-web-ui-design.md`：Web 管理台设计稿 brief；
+  - `docs/05-web-ui-implementation-plan.md`：Web 管理台实现计划；
   - `docs/03-remediation.md`：历史评审整改记录，基于早期分布式方案，**不是当前规格**；
   - `TIP.md`：实施期间的小改动记录。
 - 当前主分支：`dev`。
-- 当前工作分支：`docs/web-ui-design`（Web 管理台设计文档）。
+- 当前工作分支：`feat/web-admin`（Web 管理台实现）。
 - 下一步：真实数据试用、性能调优、部署验证。
 
 ## 3. 文档优先级
@@ -94,7 +96,7 @@ Milestone 0–4 的首版实现已完成：
 - 状态集合：`active / pending / rejected / superseded / archived / stale / deleted / purged`；
 - 审批拒绝一律写 `rejected`，不要写 `deleted`；
 - `deleted` 只由 `memory.forget` 产生；
-- `purged` 只由本地 CLI `steelhead purge` 产生。
+- `purged` 只由本地人工操作产生（CLI `steelhead purge` 或 Web 管理台）。
 
 ### 4.4 core 审批
 
@@ -110,7 +112,7 @@ Milestone 0–4 的首版实现已完成：
 - `memory.gistify` 默认作用于整条 `version_root_id`；
 - `memory.restore` 默认也作用于整条链，保持对称；
 - `fidelity != full` 时，MCP 与普通查询只能返回 `gist_text`；
-- 原文只能通过本地 CLI `steelhead show --raw` 查看；
+- 原文只能通过本地人工审计查看（CLI `steelhead show --raw` 或 Web 管理台的显式揭示）；
 - 不做“假遗忘”：MCP 不可达是分辨率降级，物理清理必须走 `memory.purge`；
 - 人格卡不参与自动 gistify，不自动归档。
 
@@ -159,7 +161,14 @@ steelhead/
 │       ├── diary.py           # frontmatter 解析
 │       ├── vector.py          # 可选向量与 semantic
 │       ├── mcp_server.py      # MCPServer stdio/HTTP、路由与 Token
-│       └── cli.py             # 本地维护 CLI
+│       ├── cli.py             # 本地维护 CLI
+│       └── admin/             # 人工 Web 管理台
+│           ├── __init__.py    # create_admin_app
+│           ├── app.py         # Starlette 路由、鉴权、CSRF、PRG
+│           ├── service.py     # 管理台读模型与治理动作
+│           ├── security.py    # token 比较、会话、CSRF、Host、错误映射
+│           ├── templates/     # Jinja2 页面
+│           └── static/        # 本地 CSS / JS
 ├── tests/
 │   ├── conftest.py
 │   ├── test_taxonomy.py
@@ -195,11 +204,15 @@ steelhead/
 | `vector.py` | 可选 embedding 与 semantic 召回 | 时间主模型 |
 | `mcp_server.py` | 协议、路由、Token、工具白名单 | 记忆规则 |
 | `cli.py` | review/show/restore/forget/purge/rebuild/doctor/backup | 模型可调用工具 |
+| `admin/app.py` | 管理台路由、登录会话、CSRF、PRG、静态资源 | 记忆规则 |
+| `admin/service.py` | 管理台读模型、治理动作与保护策略 | HTTP 协议 |
+| `admin/security.py` | token 常量时间比较、会话/CSRF、Host 校验、错误映射 | 业务规则 |
 
 ### 5.2 依赖方向
 
 ```text
 cli.py ─────────────┐
+admin/ ─────────────┤
 mcp_server.py ──> service.py ──> store.py ──> db.py
                                    │
                                    ├── taxonomy.py
@@ -212,7 +225,8 @@ mcp_server.py ──> service.py ──> store.py ──> db.py
 
 - `store.py` 不导入 `mcp_server.py`；
 - `taxonomy.py` 不导入数据库；
-- `cli.py` 与 `mcp_server.py` 共用 `service.py`，不要复制业务规则。
+- `cli.py` 与 `mcp_server.py` 共用 `service.py`，不要复制业务规则；
+- `admin/` 只依赖 `store.py`、`config.py`、`errors.py`、`backup.py`，不导入 `service.py` 或 `mcp_server.py`。
 
 ## 6. 技术栈约定
 
@@ -394,7 +408,10 @@ Milestone 0 只做存储内核，不做 MCP 网络层。完成标准：
 - 不自动把开发日记写入私人记忆；
 - 不默认加载 skill / expert；
 - 不让人格记忆无限增长；
-- 不提交密钥、Token、真实个人记忆数据或未脱敏日记。
+- 不提交密钥、Token、真实个人记忆数据或未脱敏日记；
+- 不让管理台复用任何 MCP 路由 Token；
+- 不让管理台绕过 `memory_events` 直接改写物化视图；
+- 不把 `fidelity != full` 的原文放进管理台初始 HTML。
 
 ## 13. 文档维护
 

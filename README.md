@@ -6,6 +6,7 @@
 - 技术文档：`docs/02-technical-implementation.md`
 - 架构图：`docs/steelhead.md`
 - Web 管理台设计稿 brief：`docs/04-web-ui-design.md`
+- Web 管理台实现计划：`docs/05-web-ui-implementation-plan.md`
 - 协作约定：`AGENTS.md`
 - 实施备忘：`TIP.md`
 
@@ -21,7 +22,8 @@ Milestone 0–4 的首版实现已经落地：
 - 维护任务队列、人格卡和反思提交；
 - 开发日记 frontmatter 解析、脱敏和 chat/work 可见性；
 - Fernet 加密备份与恢复；
-- 可选向量检索（默认关闭）。
+- 可选向量检索（默认关闭）；
+- 人工使用的 Web 管理台（默认关闭，与 MCP 同进程挂载）。
 
 ## 开发
 
@@ -75,6 +77,25 @@ steelhead-mcp --profile chat --maintenance
 ```
 
 HTTP 路由和 Token 示例见 `config.example.toml` 与 `deploy/`。
+
+## Web 管理台
+
+管理台只给本地人类使用，与 MCP HTTP 同进程挂载在 `[admin].base_path`（默认 `/admin`），
+不改变 MCP 工具集合，模型无法通过 Web 获得额外权限。
+
+```bash
+export STEELHEAD_ADMIN_TOKEN="<独立于所有 MCP 路由的 token>"
+steelhead-mcp --transport http --admin
+# 或在 config.toml 中设置 [admin].enabled = true
+```
+
+访问 `http://127.0.0.1:8787/admin/login`，用 Admin Token 登录。
+
+- 页面：仪表盘、记忆列表与详情、待审批对比、日记投影、维护任务、备份、体检、事件审计；
+- 写操作：审批、归档、梗概化、恢复、遗忘、purge、重新排队、立即备份、重跑体检；
+- 所有写操作走 `memory_events` 事件，POST + CSRF + PRG flash；
+- 原文默认不在 HTML 中，需显式“查看原始审计文本”并通过 POST + CSRF 获取；
+- purge 需要输入确认文本（`PURGE` 或完整 item ID）。
 
 ## 向量
 

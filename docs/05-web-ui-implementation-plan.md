@@ -206,6 +206,7 @@ page_size = 25
 - 所有 POST 校验 CSRF token，token 存于会话，表单隐藏字段携带；
 - 所有记忆文本经 Jinja2 自动转义，不渲染原始 HTML；
 - 原文不进入初始 DOM：页面只渲染遮蔽内容，点击后经确认弹窗再 POST 拉取；
+- 事件审计同样遮蔽：`fidelity != full` 的记忆，其事件 payload 与摘要中的 `text` 一律替换为占位符；
 - Host 头校验复用 `server.allowed_hosts`，防止 DNS rebinding；
 - purge 要求输入确认文本，并在页面明示 Steelhead 之外的数据需用户自行清理；
 - 不提供任意 SQL、文件读取或 shell；
@@ -239,10 +240,12 @@ GET 页面错误渲染 `error.html`；POST 写操作错误写入 flash 并重定
 
 | 阶段 | 内容 | 提交 |
 |---|---|---|
-| 1 | 依赖、配置、错误码、`Store.requeue_task`、`admin` 包骨架、鉴权/CSRF/Host、与 MCP 同进程挂载 | `feat: scaffold web admin app and security layer` |
-| 2 | 只读页面与模板/CSS：仪表盘、列表、详情、审批、日记、维护、备份、体检、事件 | `feat: add read-only web admin pages` |
-| 3 | 写操作与保护策略、原文揭示、备份/体检/重新排队 | `feat: add web admin governance actions` |
+| 1 | 依赖、配置、错误码、`Store.requeue_task`、`admin` 包骨架、鉴权/CSRF/Host、与 MCP 同进程挂载 | `feat: add web admin console` |
+| 2 | 只读页面与模板/CSS：仪表盘、列表、详情、审批、日记、维护、备份、体检、事件 | 同上 |
+| 3 | 写操作与保护策略、原文揭示、备份/体检/重新排队 | 同上 |
 | 4 | 测试、文档、验收 | `test: cover web admin flows` + `docs: document web admin usage` |
+
+阶段 1–3 在同一次实现中完成，为保证每个提交都能独立导入运行，合并为一次提交。
 
 ## 12. 测试计划
 
@@ -255,12 +258,13 @@ GET 页面错误渲染 `error.html`；POST 写操作错误写入 flash 并重定
 - 记忆列表按 scope / status / fidelity / 关键词 / 归档开关过滤与分页；
 - 详情返回版本链、事件、派生关系，且 `fidelity != full` 时不返回原文；
 - 原文揭示需登录 + CSRF，且初始 HTML 不含原文；
-- 审批 approve / reject 状态流转，reject 缺少原因返回 422；
-- archive：非 active 返回 409；pinned / personality / 高重要性缺 `force` 返回 `POLICY_PROTECTED`；
+- 审批 approve / reject 状态流转，reject 缺少原因抛 `VALIDATION_ERROR`；
+- archive：非 active 抛 `INVALID_STATE`；pinned / personality / 高重要性缺 `force` 抛 `POLICY_PROTECTED`；
 - gistify：整链生效、FTS 只索引 gist、人格卡需 `force`；
 - restore 与 gistify 对称；
 - forget 级联派生记忆；
-- purge：确认文本错误返回 422，非 deleted 链返回 409，成功后不可恢复原文；
+- purge：确认文本错误抛 `VALIDATION_ERROR`，非 deleted 链抛 `INVALID_STATE`，成功后不可恢复原文；
+- 写操作成功或失败都通过 flash 反馈（PRG），错误码在服务层断言；
 - 备份列表与立即备份（使用临时目录与测试密钥）；
 - 体检页面与重新运行；
 - 失败维护任务重新排队；
