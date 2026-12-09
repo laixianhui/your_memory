@@ -218,7 +218,7 @@ $STEELHEAD_HOME/
 - `version_root_id`；
 - `supersedes_id`；
 - `fidelity`；
-- `pending_review`。
+- `status` 是唯一状态判定源。
 
 ### 5.3 事件不变性与 purge
 
@@ -252,7 +252,7 @@ $STEELHEAD_HOME/
 - `category=personality`，`kind ∈ {preference, fact}`；
 - `category=skill`，`kind=preference`。
 
-写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `status=pending`、`pending_review=1`，不进入启动包；只有通过 `steelhead review` 的 `memory.review` 批准后才生效。`core_review_delay_hours` 只用于提醒用户处理，不自动批准，也不自动让旧版本失效。
+写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`。新写入默认 `status=pending`，不进入启动包；只有通过 `steelhead review` 的 `memory.review` 批准后才生效。`core_review_delay_hours` 只用于提醒用户处理，不自动批准，也不自动让旧版本失效。
 
 在批准前，旧版本继续保持 `active`。批准后才把旧版本置为 `superseded`；拒绝后新版本进入 `rejected`，旧版本继续有效。
 
@@ -361,7 +361,8 @@ CREATE TABLE memory_items (
   archived_at TEXT,
   last_recalled_at TEXT,
   recall_count INTEGER NOT NULL DEFAULT 0,
-  pending_review INTEGER NOT NULL DEFAULT 0
+  visibility TEXT NOT NULL DEFAULT 'private',
+  project TEXT
 );
 
 CREATE INDEX ix_items_scope_sort ON memory_items(scope, sort_ms DESC);
@@ -466,11 +467,11 @@ MCP tool call
 
 - 校验 `scope × category`，非法组合返回 `INVALID_SCOPE_FOR_CATEGORY`；
 - `category=personality` 必须是 `scope=core`；
-- 写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`，默认 `pending_review=1`；
+- 写 `core` 必须带 `user_confirmed=true` 和 `confirmation_message_id`，默认 `status=pending`；
 - 同 scope 内相同 `canonical_key` 的 active 记忆存在时返回 `DUPLICATE_KEY`；
 - `item_id = event_id`；
 - `version_root_id = item_id`；
-- 非 `core` 写入 `status=active`；`core` 写入 `status=pending`、`pending_review=1`；
+- 非 `core` 写入 `status=active`；`core` 写入 `status=pending`；
 - `fidelity=full`；
 - 计算 `occurred_ms`、`recorded_ms`、`valid_from_ms`、`valid_to_ms`、`sort_ms`；
 - 写入 FTS 和 derivations。
@@ -483,9 +484,9 @@ MCP tool call
 - 支持 `expected_version`（通常等于旧版本的 `updated_event_seq`）；
 - 版本不匹配返回 `STALE_WRITE`，不覆盖并发修改；
 - 非 `core` 更新：旧版本变为 `superseded`，新版本为 `active`；
-- `core` 更新：新版本为 `pending`，`pending_review=1`，旧批准版本继续保持 `active`，不立即失效；
+- `core` 更新：新版本为 `pending`，旧批准版本继续保持 `active`，不立即失效；
 - 只有 `memory.review` 批准后，旧版本才变为 `superseded`，新版本变为 `active`；
-- `memory.review` 拒绝后，新版本变为 `rejected` 或 `deleted`，旧批准版本继续有效；
+- `memory.review` 拒绝后，新版本变为 `rejected`，旧批准版本继续有效；
 - 不需要 `conflict` / `is_preferred` / `memory.resolve`。
 
 ### 7.4 `memory.review`
@@ -494,8 +495,8 @@ MCP tool call
 - `payload.target_id` 指向待审批版本；
 - `payload.decision` 为 `approve` 或 `reject`；
 - `payload.reviewer`、`reviewed_at` 和可选的 `reason` 写入事件；
-- `approve`：目标行 `status=active`、`pending_review=0`，其父版本变为 `superseded`；
-- `reject`：目标行 `status=rejected` 或 `deleted`，父版本仍为 `active`；
+- `approve`：目标行 `status=active`，其父版本变为 `superseded`；
+- `reject`：目标行 `status=rejected`，父版本仍为 `active`；
 - `core_review_delay_hours` 只用于提醒，不自动批准或失效；
 - 批准/拒绝记录必须作为 `memory.review` 事件持久化，重建后不能回退成 pending。
 
@@ -845,7 +846,6 @@ FROM memory_items
 WHERE scope IN (/* profile 可读 scope */)
   AND category = :category
   AND status = 'active'
-  AND pending_review = 0
   AND (valid_to_ms IS NULL OR valid_to_ms > :now_ms)
 ORDER BY sort_ms DESC, updated_event_seq DESC;
 ```
@@ -1197,7 +1197,7 @@ steelhead doctor
 - 缺失的 `target_id`；
 - 孤立 derivations；
 - `fidelity != full` 的 FTS 原文残留；
-- `pending_review` 过期未审；
+- `pending` 状态过期未审；
 - 损坏数据库页；
 - 备份是否可恢复；
 - 数据库和外部导出是否一致。
@@ -1245,7 +1245,7 @@ steelhead doctor
 - `steelhead show --raw` 能查看原文；
 - forget 级联历史版本、反思和 `profile.md`；
 - archive 只返回 gist；
-- work 写 core 的组合限制和 review 延迟；
+- work 写 core 的组合限制和人工审批；
 - diary 发布和 chat 只读；
 - 单实例多客户端并发写入；
 - 服务器不可达返回 `SERVER_UNAVAILABLE`；

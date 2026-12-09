@@ -484,7 +484,7 @@ time_phrase：昨天晚上
 
 - `valid_to_ms IS NULL OR valid_to_ms > now_ms`；
 - `status = active`；
-- `pending_review = 0`；
+- `status = active`；
 - 同一 `canonical_key` 或 `version_root_id` 只让最新版本进入默认上下文；
 - 旧版本可以用于历史查询，但不能参与“我现在是什么样”的回答。
 
@@ -734,7 +734,7 @@ maintenance_submit(session_id, task_id, result)
 - `fidelity != full` 的记忆在所有 MCP 路径上只返回 `gist_text`；
 - `memory_forget` 默认删除整条版本链，并级联标记派生记忆；
 - `memory_purge` 只通过本地 CLI 执行，不暴露给模型；
-- 写 `core` 必须带 `user_confirmed=true`，并经过 review 延迟；
+- 写 `core` 必须带 `user_confirmed=true`，并经过人工审批；`core_review_delay_hours` 只用于提醒；
 - 每个 MCP 客户端配置一个 profile；
 - chat profile 只能访问 `core`、`chat` 和只读 `diary`；
 - work profile 只能访问 `core`、`work` 和可写 `diary`；
@@ -899,7 +899,7 @@ V1 明确不做：
 20. 时间排序使用 UTC 毫秒列，低精度时间按区间重叠查询。
 21. 中文 FTS 使用服务端构造的安全查询，不直接接受原始 MATCH 表达式。
 22. 未调用 session_start 时，首次 recall 自动返回含人格层的 session_bootstrap。
-23. work 写 core 受组合、确认和 review 延迟限制。
+23. work 写 core 受组合、确认和人工审批限制。
 24. V1 不启用向量时 semantic 返回 MODE_UNAVAILABLE。
 25. 脱敏规则能命中真实密钥值，且不误伤普通“token 预算”文本。
 26. 服务器不可达时，客户端能明确提示记忆服务不可用，而不是静默写入本地副本。

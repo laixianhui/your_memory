@@ -25,30 +25,34 @@ Steelhead 是一个**只给单人使用**的个人记忆框架：
 
 ## 2. 当前阶段
 
-Milestone 0 已开始，当前完成：
+Milestone 0–4 的首版实现已完成：
 
-- Python 3.12 项目骨架；
-- SQLite schema v1 与版本化 migration；
-- WAL、FTS5、完整性检查；
-- `steelhead init` / `migrate` / `doctor`；
-- 基础测试（migration、taxonomy、timeutil、CLI）。
+- Python 3.12 项目骨架与 SQLite migration；
+- 事件追加、物化、版本链、core 审批；
+- gistify / restore / forget / purge / 原地 rebuild；
+- FTS5 中文关键词检索与单字 LIKE 回退；
+- MCP stdio/HTTP，按路由和 Token 隔离 profile；
+- 会话启动包、人格优先加载、chat/work 隔离；
+- 维护任务队列、人格卡与反思；
+- 开发日记解析、脱敏与可见性；
+- Fernet 加密备份与恢复；
+- 可选向量存储和 `mode=semantic`（默认关闭）。
 
-尚未实现：
+尚未自动化或需要环境操作：
 
-- `memory_events` 追加与物化；
-- 版本链、core 审批、gistify / restore；
-- forget / purge / 原地 rebuild；
-- FTS 写入与检索；
-- MCP 网络层。
+- 实际 Tailscale / systemd / NSSM 部署；
+- 真实 bge-m3 模型下载与向量质量评估；
+- Web UI（当前为 CLI + MCP）；
+- 长期性能基准和真实使用数据调优。
 
 - 已有文档：
   - `docs/01-design.md`：概念与结构；
   - `docs/02-technical-implementation.md`：技术落地方案；
   - `docs/steelhead.md`：Mermaid 架构图；
   - `docs/03-remediation.md`：历史评审整改记录，基于早期分布式方案，**不是当前规格**；
-  - `TIP.md`：实施期间需要顺手修正的小问题。
+  - `TIP.md`：实施期间的小改动记录。
 - 当前分支：`feat/milestone-0-storage`。
-- 下一步：实现事件 store 与 `memory_items` 物化。
+- 下一步：真实数据试用、性能调优、部署验证。
 
 ## 3. 文档优先级
 
@@ -139,13 +143,20 @@ steelhead/
 │       ├── errors.py          # 稳定错误码与异常类型
 │       ├── taxonomy.py        # scope × category × kind 矩阵
 │       ├── timeutil.py        # RFC3339、UTC 毫秒、相对时间
-│       ├── models.py          # Pydantic 事件与工具参数模型
-│       ├── schema.sql         # SQLite schema v1
+│       ├── models.py          # 事件 payload 与 type 常量
+│       ├── ids.py             # UUIDv7
+│       ├── tokens.py          # 中文 token 预算
+│       ├── migrations/        # 001 schema、002 policy、003 vector
 │       ├── db.py              # 连接、迁移、WAL、备份
 │       ├── fts.py             # jieba 分词、安全 MATCH、LIKE 回退
 │       ├── store.py           # 事件追加、物化、重建、doctor
-│       ├── service.py         # 业务门面：会话、召回、启动包（M1）
-│       ├── mcp_server.py      # FastMCP stdio/HTTP、路由与 Token（M1）
+│       ├── backup.py          # Fernet 加密备份/恢复
+│       ├── snapshot.py        # profile.md 派生快照
+│       ├── service.py         # 会话、召回、启动包、维护
+│       ├── redaction.py       # 日记脱敏
+│       ├── diary.py           # frontmatter 解析
+│       ├── vector.py          # 可选向量与 semantic
+│       ├── mcp_server.py      # MCPServer stdio/HTTP、路由与 Token
 │       └── cli.py             # 本地维护 CLI
 ├── tests/
 │   ├── conftest.py
@@ -174,9 +185,14 @@ steelhead/
 | `db.py` | 连接、迁移、备份、完整性检查 | 事件语义 |
 | `fts.py` | 分词、查询构造、LIKE 转义 | scope/status 过滤 |
 | `store.py` | 追加事件、应用事件、重建、doctor | MCP 协议 |
-| `service.py` | 会话、启动包、profile 配方、召回排序 | SQLite 细节 |
+| `service.py` | 会话、启动包、profile 配方、召回排序、维护 | SQLite 细节 |
+| `backup.py` | Fernet 加密备份与恢复 | 事件语义 |
+| `snapshot.py` | `profile.md` 派生快照 | 人格审批 |
+| `redaction.py` | 日记值模式与结构模式脱敏 | 日记解析 |
+| `diary.py` | frontmatter 与 Markdown 日记解析 | 可见性策略 |
+| `vector.py` | 可选 embedding 与 semantic 召回 | 时间主模型 |
 | `mcp_server.py` | 协议、路由、Token、工具白名单 | 记忆规则 |
-| `cli.py` | review/show/restore/forget/purge/rebuild/doctor | 模型可调用工具 |
+| `cli.py` | review/show/restore/forget/purge/rebuild/doctor/backup | 模型可调用工具 |
 
 ### 5.2 依赖方向
 

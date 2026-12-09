@@ -79,7 +79,7 @@ sequenceDiagram
     MCP-->>Client: item_id
 
     opt 写入 scope=core
-        Note over DB: 新版本 pending_review=1<br/>旧批准版本继续有效
+        Note over DB: 新版本 status=pending<br/>旧批准版本继续有效
         CLI->>DB: steelhead review -> memory.review approve/reject
         DB-->>CLI: 更新 review 结果
     end
@@ -232,7 +232,8 @@ erDiagram
         TEXT text "原文或审计正文"
         TEXT gist_text "MCP 可见摘要"
         INTEGER sort_ms "UTC 排序时间"
-        INTEGER pending_review "core 待审"
+        TEXT visibility "chat/private"
+        TEXT project "项目名"
     }
 
     memory_fts {

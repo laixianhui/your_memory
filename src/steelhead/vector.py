@@ -65,13 +65,48 @@ class VectorIndex:
         self.provider = provider
         if self.provider is None and settings.embeddings_enabled:
             self.provider = FastEmbedProvider(settings.embedding_model, self.dim)
+        self.vec_enabled = False
+        if self.available:
+            self._init_vec_table()
 
     @property
     def available(self) -> bool:
         return self.provider is not None
 
+    def _init_vec_table(self) -> None:
+        try:
+            import sqlite_vec
+        except ImportError:
+            return
+        try:
+            self.store.conn.enable_load_extension(True)
+            sqlite_vec.load(self.store.conn)
+            self.store.conn.enable_load_extension(False)
+            current = self.store.conn.execute(
+                "SELECT value FROM meta WHERE key='embedding_dim'"
+            ).fetchone()
+            if current is None or int(current[0]) != self.dim:
+                self.store.conn.execute("DROP TABLE IF EXISTS memory_vec")
+                self.store.conn.execute("DELETE FROM memory_vectors")
+            self.store.conn.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec0(item_id TEXT PRIMARY KEY, embedding float[{self.dim}])"
+            )
+            self.store.conn.execute(
+                "INSERT INTO meta(key,value) VALUES('embedding_model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.model,),
+            )
+            self.store.conn.execute(
+                "INSERT INTO meta(key,value) VALUES('embedding_dim',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(self.dim),),
+            )
+            self.vec_enabled = True
+        except Exception:
+            self.vec_enabled = False
+
     def delete_item(self, item_id: str) -> None:
         self.store.conn.execute("DELETE FROM memory_vectors WHERE item_id=?", (item_id,))
+        if self.vec_enabled:
+            self.store.conn.execute("DELETE FROM memory_vec WHERE item_id=?", (item_id,))
 
     def index_item(self, item_id: str) -> None:
         if not self.available:
@@ -90,6 +125,12 @@ class VectorIndex:
             "vector_json=excluded.vector_json, updated_at=excluded.updated_at",
             (item_id, self.model, len(vector), json.dumps(vector), self.store._now().isoformat()),
         )
+        if self.vec_enabled:
+            self.store.conn.execute("DELETE FROM memory_vec WHERE item_id=?", (item_id,))
+            self.store.conn.execute(
+                "INSERT INTO memory_vec(item_id, embedding) VALUES(?,?)",
+                (item_id, json.dumps(vector)),
+            )
 
     def search(
         self,
@@ -121,16 +162,34 @@ class VectorIndex:
         ).fetchall()
         vectors = {str(row["item_id"]): json.loads(row["vector_json"]) for row in rows}
         query_vector = self.provider.embed([query])[0]
+        candidate_by_id = {item["item_id"]: item for item in candidates}
         scored = []
-        for item in candidates:
-            vector = vectors.get(item["item_id"])
-            if vector is None:
-                continue
-            score = _cosine(query_vector, vector)
-            item = dict(item)
-            item["score"] = round(score, 6)
-            item["why"] = "语义相似度"
-            scored.append((score, item))
+        if self.vec_enabled:
+            try:
+                vec_rows = self.store.conn.execute(
+                    "SELECT item_id, distance FROM memory_vec WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+                    (json.dumps(query_vector), max(limit * 10, 50)),
+                ).fetchall()
+            except Exception:
+                vec_rows = []
+            for row in vec_rows:
+                item = candidate_by_id.get(str(row["item_id"]))
+                if item is None:
+                    continue
+                item = dict(item)
+                item["score"] = round(1.0 / (1.0 + float(row["distance"])), 6)
+                item["why"] = "语义相似度"
+                scored.append((item["score"], item))
+        else:
+            for item in candidates:
+                vector = vectors.get(item["item_id"])
+                if vector is None:
+                    continue
+                score = _cosine(query_vector, vector)
+                item = dict(item)
+                item["score"] = round(score, 6)
+                item["why"] = "语义相似度"
+                scored.append((score, item))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [item for _, item in scored[:limit]]
 
@@ -139,6 +198,8 @@ class VectorIndex:
             raise ModeUnavailable("semantic retrieval is disabled")
         with self.store._tx():
             self.store.conn.execute("DELETE FROM memory_vectors")
+            if self.vec_enabled:
+                self.store.conn.execute("DELETE FROM memory_vec")
             rows = self.store.conn.execute(
                 "SELECT item_id FROM memory_items WHERE status NOT IN ('deleted','purged','rejected','stale')"
             ).fetchall()
