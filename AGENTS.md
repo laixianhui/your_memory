@@ -49,9 +49,11 @@ Milestone 0–4 的首版实现已完成：
   - `docs/01-design.md`：概念与结构；
   - `docs/02-technical-implementation.md`：技术落地方案；
   - `docs/steelhead.md`：Mermaid 架构图；
+  - `docs/04-web-ui-design.md`：Web 管理台设计稿 brief；
   - `docs/03-remediation.md`：历史评审整改记录，基于早期分布式方案，**不是当前规格**；
   - `TIP.md`：实施期间的小改动记录。
-- 当前分支：`feat/milestone-0-storage`。
+- 当前主分支：`dev`。
+- 当前工作分支：`docs/web-ui-design`（Web 管理台设计文档）。
 - 下一步：真实数据试用、性能调优、部署验证。
 
 ## 3. 文档优先级

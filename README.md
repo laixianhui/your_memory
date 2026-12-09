@@ -5,6 +5,7 @@
 - 设计文档：`docs/01-design.md`
 - 技术文档：`docs/02-technical-implementation.md`
 - 架构图：`docs/steelhead.md`
+- Web 管理台设计稿 brief：`docs/04-web-ui-design.md`
 - 协作约定：`AGENTS.md`
 - 实施备忘：`TIP.md`
 
