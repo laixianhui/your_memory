@@ -1140,12 +1140,25 @@ class Store:
     def get_item(self, item_id: str, *, raw: bool = False) -> dict[str, Any]:
         return self._item_to_dict(self._require_item(item_id), raw=raw)
 
-    def history(self, item_id: str, *, raw: bool = False) -> list[dict[str, Any]]:
+    def history(
+        self,
+        item_id: str,
+        *,
+        raw: bool = False,
+        diary_visibility: str | None = None,
+    ) -> list[dict[str, Any]]:
         target = self._require_item(item_id)
-        return [
+        items = [
             self._item_to_dict(item, raw=raw)
             for item in self._chain_items(str(target["version_root_id"]))
         ]
+        if diary_visibility is not None:
+            items = [
+                item
+                for item in items
+                if item["scope"] != "diary" or item["visibility"] == diary_visibility
+            ]
+        return items
 
     def pending_reviews(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
@@ -1165,6 +1178,7 @@ class Store:
         include_archived: bool = False,
         limit: int = 20,
         now_ms: int | None = None,
+        diary_visibility: str | None = None,
     ) -> list[dict[str, Any]]:
         if not scopes:
             return []
@@ -1184,6 +1198,9 @@ class Store:
         if project:
             conditions.append("i.project=?")
             params.append(project)
+        if diary_visibility is not None:
+            conditions.append("(i.scope <> 'diary' OR i.visibility = ?)")
+            params.append(diary_visibility)
         if start_ms is not None:
             conditions.append("COALESCE(i.occurred_end_ms, i.occurred_ms, i.sort_ms)>=?")
             params.append(start_ms)
@@ -1224,6 +1241,7 @@ class Store:
         project: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
+        diary_visibility: str | None = None,
     ) -> list[dict[str, Any]]:
         if not scopes:
             return []
@@ -1247,6 +1265,9 @@ class Store:
         if project:
             sql += " AND project=?"
             args.append(project)
+        if diary_visibility is not None:
+            sql += " AND (scope <> 'diary' OR visibility = ?)"
+            args.append(diary_visibility)
         sql += " ORDER BY sort_ms DESC, updated_event_seq DESC LIMIT ?"
         args.append(limit)
         return [self._item_to_dict(row) for row in self.conn.execute(sql, args).fetchall()]
