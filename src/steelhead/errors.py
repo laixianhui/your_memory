@@ -51,3 +51,23 @@ class NotFound(SteelheadError):
 
 class DatabaseIntegrity(SteelheadError):
     code = "DATABASE_INTEGRITY"
+
+
+class ScopeForbidden(SteelheadError):
+    code = "SCOPE_FORBIDDEN"
+
+
+class ProfileMismatch(SteelheadError):
+    code = "PROFILE_MISMATCH"
+
+
+class ModeUnavailable(SteelheadError):
+    code = "MODE_UNAVAILABLE"
+
+
+class RedactionRejected(SteelheadError):
+    code = "REDACTION_REJECTED"
+
+
+class TaskInvalid(SteelheadError):
+    code = "TASK_INVALID"
