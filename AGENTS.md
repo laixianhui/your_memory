@@ -167,6 +167,7 @@ steelhead/
 │           ├── app.py         # Starlette 路由、鉴权、CSRF、PRG
 │           ├── service.py     # 管理台读模型与治理动作
 │           ├── security.py    # token 比较、会话、CSRF、Host、错误映射
+│           ├── labels.py      # 英文枚举值到中文展示标签
 │           ├── templates/     # Jinja2 页面
 │           └── static/        # 本地 CSS / JS
 ├── tests/
@@ -207,6 +208,7 @@ steelhead/
 | `admin/app.py` | 管理台路由、登录会话、CSRF、PRG、静态资源 | 记忆规则 |
 | `admin/service.py` | 管理台读模型、治理动作与保护策略 | HTTP 协议 |
 | `admin/security.py` | token 常量时间比较、会话/CSRF、Host 校验、错误映射 | 业务规则 |
+| `admin/labels.py` | 英文枚举值到中文展示标签的映射 | 数据库访问 |
 
 ### 5.2 依赖方向
 

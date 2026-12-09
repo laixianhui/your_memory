@@ -1,25 +1,66 @@
 {% macro status_badge(status) %}
-<span class="badge badge-status-{{ status }}">{{ status }}</span>
+<span class="badge badge-status-{{ status }}">{{ status_label(status) }}</span>
 {% endmacro %}
 
-{% macro fidelity_badge(fidelity) %}
-<span class="badge badge-fidelity-{{ fidelity }}">{{ {'full': '原文', 'summary': '摘要', 'gist': '梗概'}.get(fidelity, fidelity) }}</span>
+{% macro fidelity_badge(fidelity, status='') %}
+{% if status == 'purged' %}
+<span class="badge badge-status-purged">无正文</span>
+{% else %}
+<span class="badge badge-fidelity-{{ fidelity }}">{{ fidelity_label(fidelity) }}</span>
+{% endif %}
+{% endmacro %}
+
+{% macro content_text(item, limit=160) %}
+{% if item.status == 'purged' %}
+<span class="muted">（正文已物理清理）</span>
+{% elif item.content %}
+{{ item.content[:limit] }}
+{% else %}
+<span class="muted">（无正文）</span>
+{% endif %}
 {% endmacro %}
 
 {% macro scope_badge(scope) %}
-<span class="badge badge-scope-{{ scope }}">{{ scope }}</span>
+<span class="badge badge-scope-{{ scope }}">{{ scope_label(scope) }}</span>
 {% endmacro %}
 
-{% macro pagination(base, path, query, page, pages) %}
-{% if pages > 1 %}
+{% macro classification_badge(category, kind) %}
+<span class="badge">{{ category_label(category) }} / {{ kind_label(kind) }}</span>
+{% endmacro %}
+
+{% macro pagination(base, path, query, page, pages, page_size=25) %}
 <nav class="pagination">
-  {% if page > 1 %}
-  <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page - 1 }}">上一页</a>
-  {% endif %}
+  <div class="pagination-links">
+    {% if page > 1 %}
+    <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page - 1 }}">上一页</a>
+    {% else %}
+    <span class="btn btn-secondary is-disabled">上一页</span>
+    {% endif %}
+    {% set start = page - 2 if page - 2 > 1 else 1 %}
+    {% set end = page + 2 if page + 2 < pages else pages %}
+    {% if start > 1 %}<span class="pagination-gap">…</span>{% endif %}
+    {% for number in range(start, end + 1) %}
+    {% if number == page %}
+    <span class="btn btn-secondary is-current" aria-current="page">{{ number }}</span>
+    {% else %}
+    <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ number }}">{{ number }}</a>
+    {% endif %}
+    {% endfor %}
+    {% if end < pages %}<span class="pagination-gap">…</span>{% endif %}
+    {% if page < pages %}
+    <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page + 1 }}">下一页</a>
+    {% else %}
+    <span class="btn btn-secondary is-disabled">下一页</span>
+    {% endif %}
+  </div>
   <span class="pagination-info">第 {{ page }} / {{ pages }} 页</span>
-  {% if page < pages %}
-  <a class="btn btn-secondary" href="{{ base }}{{ path }}?{{ query }}page={{ page + 1 }}">下一页</a>
-  {% endif %}
+  <label class="pagination-size">
+    <span>每页</span>
+    <select class="input" data-page-size data-url="{{ base }}{{ path }}?{{ query }}page=1">
+      {% for value in [25, 50, 100] %}
+      <option value="{{ value }}"{% if page_size == value %} selected{% endif %}>{{ value }} 条</option>
+      {% endfor %}
+    </select>
+  </label>
 </nav>
-{% endif %}
 {% endmacro %}

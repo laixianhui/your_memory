@@ -21,9 +21,9 @@
   <h2 class="card-title">基础检查</h2>
   <dl class="kv">
     <dt>SQLite</dt><dd>{{ report.sqlite_version }}</dd>
-    <dt>schema</dt><dd>v{{ report.schema_version }} / 期望 v{{ report.expected_schema_version }}</dd>
-    <dt>journal_mode</dt><dd>{{ report.journal_mode }}</dd>
-    <dt>integrity</dt><dd>{{ report.integrity }}</dd>
+    <dt>结构版本</dt><dd>v{{ report.schema_version }} / 期望 v{{ report.expected_schema_version }}</dd>
+    <dt>日志模式</dt><dd>{{ report.journal_mode }}</dd>
+    <dt>完整性</dt><dd>{{ report.integrity }}</dd>
     <dt>FTS5</dt><dd>{{ '正常' if report.fts5 else '异常' }}</dd>
     <dt>缺失表</dt><dd>{{ report.missing_tables | join(', ') if report.missing_tables else '无' }}</dd>
     <dt>错误</dt><dd>{{ report.errors | join('；') if report.errors else '无' }}</dd>

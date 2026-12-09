@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_badge, scope_badge, fidelity_badge %}
+{% from "_macros.html" import status_badge, scope_badge, fidelity_badge, content_text %}
 {% block content %}
 <section class="stat-grid">
   <a class="stat-card" href="{{ base }}/memories?status=active">
     <span class="stat-value">{{ counts.active }}</span>
-    <span class="stat-label">Active 记忆</span>
+    <span class="stat-label">生效记忆</span>
   </a>
   <a class="stat-card" href="{{ base }}/reviews">
     <span class="stat-value">{{ counts.pending }}</span>
@@ -46,8 +46,8 @@
       {% for item in recent_memories %}
       <li>
         <a href="{{ base }}/memories/{{ item.item_id }}">
-          <span class="row-badges">{{ scope_badge(item.scope) }} {{ status_badge(item.status) }} {{ fidelity_badge(item.fidelity) }}</span>
-          <span class="row-text">{{ (item.content or '')[:120] }}</span>
+          <span class="row-badges">{{ scope_badge(item.scope) }} {{ status_badge(item.status) }} {{ fidelity_badge(item.fidelity, item.status) }}</span>
+          <span class="row-text">{{ content_text(item, 120) }}</span>
           <span class="row-meta">{{ item.recorded_at | localtime }}</span>
         </a>
       </li>
@@ -61,7 +61,7 @@
   <section class="card">
     <h2 class="card-title">系统状态</h2>
     <dl class="kv">
-      <dt>SQLite</dt><dd>{{ system.journal_mode }} · schema v{{ system.schema_version }}</dd>
+      <dt>SQLite</dt><dd>{{ system.journal_mode }} · 结构 v{{ system.schema_version }}</dd>
       <dt>完整性</dt><dd>{{ system.integrity }}</dd>
       <dt>FTS5</dt><dd>{{ '正常' if system.fts5 else '异常' }}</dd>
       <dt>向量</dt><dd>{{ system.vector }}（{{ system.vectors }} 条）</dd>
@@ -74,7 +74,7 @@
           尚未运行
         {% endif %}
       </dd>
-      <dt>维护任务</dt><dd>pending {{ maintenance.pending }} · failed {{ maintenance.failed }}</dd>
+      <dt>维护任务</dt><dd>待处理 {{ maintenance.pending }} · 失败 {{ maintenance.failed }}</dd>
     </dl>
   </section>
 </div>
@@ -86,7 +86,7 @@
     {% for event in recent_events %}
     <li>
       <a href="{{ base }}/events?target_id={{ event.event_id }}">
-        <span class="row-badges"><span class="badge">{{ event.event_type }}</span></span>
+        <span class="row-badges"><span class="badge">{{ event_type_label(event.event_type) }}</span></span>
         <span class="row-text">{{ event.summary or '（无摘要）' }}</span>
         <span class="row-meta">seq {{ event.seq }} · {{ event.recorded_at | localtime }}</span>
       </a>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_badge, scope_badge, fidelity_badge %}
+{% from "_macros.html" import status_badge, scope_badge, fidelity_badge, classification_badge, content_text %}
 {% block content %}
 <nav class="breadcrumb"><a href="{{ base }}/memories">记忆</a> / {{ item.item_id }}</nav>
 
@@ -7,10 +7,10 @@
   <div class="detail-head">
     <div class="row-badges">
       {{ scope_badge(item.scope) }}
-      <span class="badge">{{ item.category }} / {{ item.kind }}</span>
+      {{ classification_badge(item.category, item.kind) }}
       {{ status_badge(item.status) }}
-      {{ fidelity_badge(item.fidelity) }}
-      {% if item.pinned %}<span class="badge badge-pinned">pinned</span>{% endif %}
+      {{ fidelity_badge(item.fidelity, item.status) }}
+      {% if item.pinned %}<span class="badge badge-pinned">已置顶</span>{% endif %}
     </div>
     <div class="detail-actions">
       {% if actions.review %}<a class="btn btn-primary" href="{{ base }}/reviews/{{ item.item_id }}">查看审批</a>{% endif %}
@@ -31,6 +31,8 @@
     <h2 class="card-title">内容</h2>
     {% if item.content %}
     <pre class="content-block">{{ item.content }}</pre>
+    {% elif item.status == 'purged' %}
+    <p class="empty">正文已物理清理，只保留事件存根与审计信息。</p>
     {% else %}
     <p class="empty">该记忆没有可显示的内容。</p>
     {% endif %}
@@ -45,21 +47,21 @@
   <section class="card">
     <h2 class="card-title">元信息</h2>
     <dl class="kv">
-      <dt>item_id</dt><dd class="mono">{{ item.item_id }}</dd>
-      <dt>version_root</dt><dd class="mono">{{ item.version_root_id }}</dd>
-      <dt>supersedes</dt><dd class="mono">{{ item.supersedes_id or '-' }}</dd>
-      <dt>canonical_key</dt><dd class="mono">{{ item.canonical_key or '-' }}</dd>
-      <dt>recorded_at</dt><dd>{{ item.recorded_at | localtime }}</dd>
-      <dt>occurred_at</dt><dd>{{ item.occurred_at or '-' }}</dd>
-      <dt>valid_from</dt><dd>{{ item.valid_from or '-' }}</dd>
-      <dt>valid_to</dt><dd>{{ item.valid_to or '-' }}</dd>
-      <dt>importance</dt><dd>{{ '%.2f'|format(item.importance) }}</dd>
-      <dt>confidence</dt><dd>{{ '%.2f'|format(item.confidence) }}</dd>
-      <dt>sensitivity</dt><dd>{{ item.sensitivity }}</dd>
-      <dt>visibility</dt><dd>{{ item.visibility }}</dd>
-      <dt>project</dt><dd>{{ item.project or '-' }}</dd>
-      <dt>tags</dt><dd>{{ item.tags | join(', ') if item.tags else '-' }}</dd>
-      <dt>source</dt><dd class="mono">{{ item.source }}</dd>
+      <dt>{{ field_label("item_id") }}</dt><dd class="mono">{{ item.item_id }}</dd>
+      <dt>{{ field_label("version_root_id") }}</dt><dd class="mono">{{ item.version_root_id }}</dd>
+      <dt>{{ field_label("supersedes_id") }}</dt><dd class="mono">{{ item.supersedes_id or '-' }}</dd>
+      <dt>{{ field_label("canonical_key") }}</dt><dd class="mono">{{ item.canonical_key or '-' }}</dd>
+      <dt>{{ field_label("recorded_at") }}</dt><dd>{{ item.recorded_at | localtime }}</dd>
+      <dt>{{ field_label("occurred_at") }}</dt><dd>{{ item.occurred_at or '-' }}</dd>
+      <dt>{{ field_label("valid_from") }}</dt><dd>{{ item.valid_from or '-' }}</dd>
+      <dt>{{ field_label("valid_to") }}</dt><dd>{{ item.valid_to or '-' }}</dd>
+      <dt>{{ field_label("importance") }}</dt><dd>{{ '%.2f'|format(item.importance) }}</dd>
+      <dt>{{ field_label("confidence") }}</dt><dd>{{ '%.2f'|format(item.confidence) }}</dd>
+      <dt>{{ field_label("sensitivity") }}</dt><dd>{{ sensitivity_label(item.sensitivity) }}</dd>
+      <dt>{{ field_label("visibility") }}</dt><dd>{{ visibility_label(item.visibility) }}</dd>
+      <dt>{{ field_label("project") }}</dt><dd>{{ item.project or '-' }}</dd>
+      <dt>{{ field_label("tags") }}</dt><dd>{{ item.tags | join(', ') if item.tags else '-' }}</dd>
+      <dt>{{ field_label("source") }}</dt><dd class="mono">{{ item.source }}</dd>
     </dl>
   </section>
 </div>
@@ -72,7 +74,7 @@
       <li class="chain-item{% if version.item_id == item.item_id %} current{% endif %}">
         <a href="{{ base }}/memories/{{ version.item_id }}">{{ version.item_id | short_id }}</a>
         {{ status_badge(version.status) }}
-        {{ fidelity_badge(version.fidelity) }}
+        {{ fidelity_badge(version.fidelity, version.status) }}
         <span class="row-meta">{{ version.recorded_at | localtime }}</span>
       </li>
       {% endfor %}
@@ -81,11 +83,11 @@
 
   <section class="card">
     <h2 class="card-title">派生关系</h2>
-    <h3 class="sub-title">来源（derived_from）</h3>
+    <h3 class="sub-title">来源</h3>
     {% if sources %}
     <ul class="compact-list">
       {% for source in sources %}
-      <li><a href="{{ base }}/memories/{{ source.item_id }}">{{ source.item_id | short_id }}</a> {{ status_badge(source.status) }} <span class="row-text">{{ (source.content or '')[:80] }}</span></li>
+      <li><a href="{{ base }}/memories/{{ source.item_id }}">{{ source.item_id | short_id }}</a> {{ status_badge(source.status) }} <span class="row-text">{{ content_text(source, 80) }}</span></li>
       {% endfor %}
     </ul>
     {% else %}<p class="empty">无来源记录。</p>{% endif %}
@@ -93,7 +95,7 @@
     {% if derived %}
     <ul class="compact-list">
       {% for child in derived %}
-      <li><a href="{{ base }}/memories/{{ child.item_id }}">{{ child.item_id | short_id }}</a> {{ status_badge(child.status) }} <span class="row-text">{{ (child.content or '')[:80] }}</span></li>
+      <li><a href="{{ base }}/memories/{{ child.item_id }}">{{ child.item_id | short_id }}</a> {{ status_badge(child.status) }} <span class="row-text">{{ content_text(child, 80) }}</span></li>
       {% endfor %}
     </ul>
     {% else %}<p class="empty">无派生记忆。</p>{% endif %}
@@ -106,9 +108,9 @@
   <ul class="event-list">
     {% for event in events %}
     <li>
-      <span class="badge">{{ event.event_type }}</span>
+      <span class="badge">{{ event_type_label(event.event_type) }}</span>
       <span class="row-meta">seq {{ event.seq }} · {{ event.recorded_at | localtime }}</span>
-      {% if event.purged %}<span class="badge badge-status-purged">payload 已清理</span>{% endif %}
+      {% if event.purged %}<span class="badge badge-status-purged">载荷已清理</span>{% endif %}
       <div class="row-text">{{ event.summary or '（无摘要）' }}</div>
     </li>
     {% endfor %}
@@ -156,12 +158,12 @@
     <label class="field">
       <span class="field-label">降级级别</span>
       <select class="input" name="fidelity">
-        <option value="summary">summary</option>
-        <option value="gist">gist</option>
+        <option value="summary">摘要</option>
+        <option value="gist">梗概</option>
       </select>
     </label>
     <label class="field">
-      <span class="field-label">每版本摘要映射（可选 JSON）</span>
+      <span class="field-label">按版本分别指定摘要（可选 JSON）</span>
       <textarea class="input mono" name="gist_by_item_id" rows="3" placeholder='{"item-id": "该版本摘要"}'></textarea>
     </label>
     {% if protections.gistify_requires_force %}
@@ -180,7 +182,7 @@
   <form method="post" action="{{ base }}/memories/{{ item.item_id }}/restore">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <h2>恢复原文？</h2>
-    <p>整条版本链会恢复为 full fidelity，模型将再次看到原文。</p>
+    <p>整条版本链会恢复为原文保真度，模型将再次看到原文。</p>
     <label class="field">
       <span class="field-label">原因（可选）</span>
       <input class="input" type="text" name="reason">

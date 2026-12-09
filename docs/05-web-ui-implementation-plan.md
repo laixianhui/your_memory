@@ -61,6 +61,7 @@ src/steelhead/
 │   ├── __init__.py
 │   ├── security.py      # token 常量时间比较、会话/CSRF、Host 校验、错误→HTTP 映射
 │   ├── service.py       # AdminService：只读查询 + 写操作 + 保护策略
+│   ├── labels.py        # 英文枚举值 → 中文展示标签
 │   ├── app.py           # Starlette 应用与路由
 │   ├── templates/       # Jinja2 模板（自动转义）
 │   │   ├── base.html
@@ -75,10 +76,11 @@ src/steelhead/
 │   │   ├── backups.html
 │   │   ├── doctor.html
 │   │   ├── events.html
+│   │   ├── _macros.html # badge、内容占位、分页控件
 │   │   └── error.html
 │   └── static/
 │       ├── admin.css    # 本地 CSS，无 CDN、无远程字体
-│       └── admin.js     # 原文揭示、确认弹窗、复制 ID
+│       └── admin.js     # 自定义下拉、原文揭示、确认弹窗、每页条数跳转
 ```
 
 `Store` 侧只新增一个方法：`requeue_task(task_id)`。
@@ -235,6 +237,13 @@ GET 页面错误渲染 `error.html`；POST 写操作错误写入 flash 并重定
 - 状态一律“文字 badge + 颜色”，不只靠颜色；
 - 无外部 CDN、无远程字体，使用系统字体栈；
 - 原生 HTML 表单 + 少量 JS（原文揭示、确认弹窗、复制 ID）。
+
+界面约定：
+
+- **中文展示**：`admin/labels.py` 把 scope / category / kind / status / fidelity / 事件类型 / 任务类型与状态 / 字段名统一映射为中文，注册为 Jinja 全局函数；数据库与查询参数仍用英文枚举值，未知值原样回显；
+- **自定义下拉**：原生 `<select>` 保留在 DOM 中承担表单提交与无 JS 回退，视觉上由 `button.select-trigger` + `ul.select-list`（`role="listbox"`）替代，弹层同样可样式化，并支持方向键 / Enter / Space / Esc 与点击外部关闭；
+- **列表分页**：记忆、日记、事件列表顶部与底部都渲染分页控件（上一页 / 页码 / 下一页 / 第 x / y 页 / 每页条数），`page_size` 由查询参数传入，取值 25 / 50 / 100；
+- **无正文占位**：`status=purged` 的条目不显示保真度 badge，而是显示“无正文”，内容列显示“（正文已物理清理）”。
 
 ## 11. 阶段与提交
 

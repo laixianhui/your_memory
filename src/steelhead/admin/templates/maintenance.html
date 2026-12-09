@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="stat-grid">
-  <div class="stat-card"><span class="stat-value">{{ counts.pending }}</span><span class="stat-label">pending</span></div>
-  <div class="stat-card"><span class="stat-value">{{ counts.claimed }}</span><span class="stat-label">claimed</span></div>
-  <div class="stat-card"><span class="stat-value">{{ counts.completed }}</span><span class="stat-label">completed</span></div>
-  <div class="stat-card"><span class="stat-value">{{ counts.failed }}</span><span class="stat-label">failed</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.pending }}</span><span class="stat-label">待处理</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.claimed }}</span><span class="stat-label">已领取</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.completed }}</span><span class="stat-label">已完成</span></div>
+  <div class="stat-card"><span class="stat-value">{{ counts.failed }}</span><span class="stat-label">失败</span></div>
 </section>
 
 <section class="card">
@@ -12,7 +12,7 @@
     <select class="input" name="status">
       <option value="">全部状态</option>
       {% for value in ['pending', 'claimed', 'completed', 'failed'] %}
-      <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value }}</option>
+      <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ task_status_label(value) }}</option>
       {% endfor %}
     </select>
     <button class="btn btn-primary" type="submit">筛选</button>
@@ -28,10 +28,11 @@
   </thead>
   <tbody>
     {% for task in tasks %}
+    {% set target = task.target_id or (task.payload.get('item_id') if task.payload else '') %}
     <tr class="row-{{ task.status }}">
-      <td>{{ {'gistify': '梗概化', 'reflect': '反思', 'personality_card': '人格卡', 'session_summary': '会话摘要'}.get(task.task_type, task.task_type) }}</td>
-      <td class="mono">{% if task.target_id %}<a href="{{ base }}/memories/{{ task.target_id }}">{{ task.target_id | short_id }}</a>{% else %}-{% endif %}</td>
-      <td><span class="badge badge-status-{{ 'deleted' if task.status == 'failed' else 'active' }}">{{ task.status }}</span></td>
+      <td>{{ task_type_label(task.task_type) }}</td>
+      <td class="mono">{% if target %}<a href="{{ base }}/memories/{{ target }}">{{ target | short_id }}</a>{% else %}-{% endif %}</td>
+      <td><span class="badge badge-status-{{ 'deleted' if task.status == 'failed' else 'active' }}">{{ task_status_label(task.status) }}</span></td>
       <td>{{ task.created_at | localtime }}</td>
       <td>
         {% if task.status == 'failed' %}
@@ -47,9 +48,9 @@
     <tr class="row-detail">
       <td colspan="5">
         <details>
-          <summary>payload / 错误</summary>
-          <pre class="content-block mono">{{ task.payload }}</pre>
-          {% if task.error %}<pre class="content-block mono">{{ task.error }}</pre>{% endif %}
+          <summary>载荷 / 错误</summary>
+          <pre class="content-block mono">{{ task.payload | tojson }}</pre>
+          {% if task.error %}<pre class="content-block mono">{{ task.error.get('message') if task.error is mapping else task.error }}</pre>{% endif %}
         </details>
       </td>
     </tr>

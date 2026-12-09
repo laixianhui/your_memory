@@ -11,7 +11,7 @@
     <pre class="content-block">{{ parent.content or '' }}</pre>
     <p class="row-meta">{{ parent.item_id }} · {{ parent.recorded_at | localtime }}</p>
     {% else %}
-    <p class="empty">没有父版本，这是一条新的 core 记忆。</p>
+    <p class="empty">没有父版本，这是一条新的核心记忆。</p>
     {% endif %}
   </section>
 
@@ -21,10 +21,10 @@
     <pre class="content-block">{{ candidate.content or '' }}</pre>
     <p class="row-meta">{{ candidate.item_id }} · {{ candidate.recorded_at | localtime }}</p>
     <dl class="kv">
-      <dt>canonical_key</dt><dd class="mono">{{ candidate.canonical_key or '-' }}</dd>
-      <dt>importance</dt><dd>{{ '%.2f'|format(candidate.importance) }}</dd>
-      <dt>confidence</dt><dd>{{ '%.2f'|format(candidate.confidence) }}</dd>
-      <dt>source</dt><dd class="mono">{{ candidate.source }}</dd>
+      <dt>{{ field_label("canonical_key") }}</dt><dd class="mono">{{ candidate.canonical_key or '-' }}</dd>
+      <dt>{{ field_label("importance") }}</dt><dd>{{ '%.2f'|format(candidate.importance) }}</dd>
+      <dt>{{ field_label("confidence") }}</dt><dd>{{ '%.2f'|format(candidate.confidence) }}</dd>
+      <dt>{{ field_label("source") }}</dt><dd class="mono">{{ candidate.source }}</dd>
     </dl>
   </section>
 </div>
@@ -56,6 +56,6 @@
       <button class="btn btn-danger" type="submit">拒绝</button>
     </form>
   </div>
-  <p class="muted small">批准后新版本 active、父版本 superseded；拒绝后候选 rejected、父版本保持 active。</p>
+  <p class="muted small">批准后新版本生效、父版本转为已替代；拒绝后候选标记为已拒绝、父版本继续生效。</p>
 </section>
 {% endblock %}

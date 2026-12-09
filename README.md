@@ -92,6 +92,7 @@ steelhead-mcp --transport http --admin
 访问 `http://127.0.0.1:8787/admin/login`，用 Admin Token 登录。
 
 - 页面：仪表盘、记忆列表与详情、待审批对比、日记投影、维护任务、备份、体检、事件审计；
+- 界面全中文展示（枚举值在库中仍为英文），下拉为自定义 listbox 组件，列表支持页码与每页条数分页；
 - 写操作：审批、归档、梗概化、恢复、遗忘、purge、重新排队、立即备份、重跑体检；
 - 所有写操作走 `memory_events` 事件，POST + CSRF + PRG flash；
 - 原文默认不在 HTML 中，需显式“查看原始审计文本”并通过 POST + CSRF 获取；

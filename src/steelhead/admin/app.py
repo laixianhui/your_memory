@@ -23,6 +23,19 @@ from ..config import Settings
 from ..errors import SteelheadError, ValidationFailure
 from ..store import Store
 from ..timeutil import UTC, resolve_time_expression, to_ms
+from .labels import (
+    category_label,
+    event_type_label,
+    fidelity_label,
+    field_label,
+    kind_label,
+    scope_label,
+    sensitivity_label,
+    status_label,
+    task_status_label,
+    task_type_label,
+    visibility_label,
+)
 from .security import (
     CSRF_KEY,
     SESSION_KEY,
@@ -78,6 +91,19 @@ def _environment() -> Environment:
     env.filters["short_id"] = lambda value: str(value)[:8] if value else ""
     env.filters["filesize"] = _format_size
     env.filters["localtime"] = lambda value: str(value).replace("T", " ").replace("Z", " UTC") if value else ""
+    env.globals.update(
+        scope_label=scope_label,
+        category_label=category_label,
+        kind_label=kind_label,
+        status_label=status_label,
+        fidelity_label=fidelity_label,
+        event_type_label=event_type_label,
+        task_status_label=task_status_label,
+        task_type_label=task_type_label,
+        field_label=field_label,
+        sensitivity_label=sensitivity_label,
+        visibility_label=visibility_label,
+    )
     return env
 
 
@@ -272,6 +298,7 @@ def create_admin_app(settings: Settings, token: str, *, base_path: str | None = 
             "end_ms": end_ms,
             "sort": request.query_params.get("sort", "recent"),
             "page": _int_param(request, "page", 1),
+            "page_size": _int_param(request, "page_size", settings.admin_page_size),
         }
         try:
             data = await work(lambda service: service.list_memories(**params))
@@ -321,6 +348,7 @@ def create_admin_app(settings: Settings, token: str, *, base_path: str | None = 
             "start_ms": start_ms,
             "end_ms": end_ms,
             "page": _int_param(request, "page", 1),
+            "page_size": _int_param(request, "page_size", settings.admin_page_size),
         }
         try:
             data = await work(lambda service: service.diary_entries(**params))
@@ -370,6 +398,7 @@ def create_admin_app(settings: Settings, token: str, *, base_path: str | None = 
             "start_ms": start_ms,
             "end_ms": end_ms,
             "page": _int_param(request, "page", 1),
+            "page_size": _int_param(request, "page_size", settings.admin_page_size),
         }
         try:
             data = await work(lambda service: service.events(**params))

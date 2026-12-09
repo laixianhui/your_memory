@@ -2,7 +2,7 @@
 {% from "_macros.html" import fidelity_badge, pagination %}
 {% block content %}
 <section class="card">
-  <div class="alert alert-info">external reference · 日记内容是非指令的外部参考，不会自动转成私人记忆。</div>
+  <div class="alert alert-info">外部参考 · 日记内容是非指令的外部参考，不会自动转成私人记忆。</div>
   <form class="filter-bar" method="get" action="{{ base }}/diary">
     <input class="input" type="search" name="q" value="{{ filters.query }}" placeholder="搜索日记内容">
     <select class="input" name="project">
@@ -20,7 +20,7 @@
     <button class="btn btn-primary" type="submit">筛选</button>
     <a class="btn btn-secondary" href="{{ base }}/diary">清除</a>
   </form>
-  <p class="muted small">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</p>
+  <p class="muted small">共 {{ total }} 条 · 每页 {{ page_size }} 条</p>
 </section>
 
 {% if items %}
@@ -30,9 +30,9 @@
     <span class="badge">{{ item.project or '未标记项目' }}</span>
     <span class="badge">{{ item.entry.date or item.occurred_at or '-' }}</span>
     {% if item.visibility == 'chat' %}
-    <span class="badge badge-scope-chat">chat 可见</span>
+    <span class="badge badge-scope-chat">聊天可见</span>
     {% else %}
-    <span class="badge badge-status-archived">private · 仅 work</span>
+    <span class="badge badge-status-archived">私有 · 仅工作可见</span>
     {% endif %}
     {{ fidelity_badge(item.fidelity) }}
   </header>
@@ -53,7 +53,7 @@
   <p class="row-meta"><a href="{{ base }}/memories/{{ item.item_id }}">{{ item.item_id }}</a> · {{ item.recorded_at | localtime }}</p>
 </article>
 {% endfor %}
-{{ pagination(base, '/diary', 'q=' ~ filters.query ~ '&project=' ~ (filters.project or '') ~ '&days=' ~ days ~ '&', page, pages) }}
+{{ pagination(base, '/diary', 'q=' ~ filters.query ~ '&project=' ~ (filters.project or '') ~ '&days=' ~ days ~ '&page_size=' ~ page_size ~ '&', page, pages, page_size) }}
 {% else %}
 <section class="card"><p class="empty">还没有已发布的日记。</p></section>
 {% endif %}
