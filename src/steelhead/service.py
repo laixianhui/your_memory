@@ -20,14 +20,17 @@ from .errors import (
     ProfileMismatch,
     ScopeForbidden,
     SteelheadError,
+    TaskInvalid,
     ValidationFailure,
 )
 from .ids import uuid7
 from .models import EventType
+from .redaction import redact_diary_fields
 from .store import Store
 from .taxonomy import PERSONALITY_CARD_KEY
 from .timeutil import UTC, format_rfc3339, parse_rfc3339, resolve_time_expression
 from .tokens import count_tokens, truncate_tokens
+from .vector import VectorIndex
 
 PROFILE_SCOPES = {
     "chat": {"read": {"core", "chat", "diary"}, "write": {"core", "chat"}},
@@ -36,7 +39,15 @@ PROFILE_SCOPES = {
 
 
 class MemoryService:
-    def __init__(self, store: Store, settings: Settings, profile: str, *, maintenance: bool = False):
+    def __init__(
+        self,
+        store: Store,
+        settings: Settings,
+        profile: str,
+        *,
+        maintenance: bool = False,
+        embedding_provider=None,
+    ):
         if profile not in PROFILE_SCOPES:
             raise ValidationFailure(f"unknown profile: {profile!r}")
         self.store = store
@@ -44,6 +55,13 @@ class MemoryService:
         self.profile = profile
         self.maintenance = maintenance
         self.tz = ZoneInfo(settings.timezone)
+        self.vector = None
+        if settings.embeddings_enabled:
+            self.vector = VectorIndex(store, settings, provider=embedding_provider)
+
+    def _index_vector(self, item_id: str | None) -> None:
+        if self.vector is not None and item_id:
+            self.vector.index_item(item_id)
 
     # -- profile and session ----------------------------------------------------
 
@@ -291,6 +309,7 @@ class MemoryService:
             user_confirmed=user_confirmed,
             confirmation_message_id=confirmation_message_id,
         )
+        self._index_vector(result.item_id)
         payload = {"item_id": result.item_id, "event_id": result.event_id, "event_seq": result.seq}
         return self._attach_bootstrap(payload, sid, bootstrap)
 
@@ -361,7 +380,7 @@ class MemoryService:
         else:
             scopes = sorted(self.read_scopes)
         requested_mode = mode or "auto"
-        if requested_mode == "semantic" and not self.settings.embeddings_enabled:
+        if requested_mode == "semantic" and (not self.settings.embeddings_enabled or self.vector is None):
             raise ModeUnavailable("semantic mode is unavailable; enable embeddings in config")
         if requested_mode == "auto":
             requested_mode = "keyword"
@@ -372,6 +391,14 @@ class MemoryService:
                 scopes=scopes,
                 start_ms=start_ms,
                 end_ms=end_ms,
+                category=category,
+                include_archived=include_archived,
+                limit=limit,
+            )
+        elif requested_mode == "semantic":
+            items = self.vector.search(
+                query,
+                scopes=scopes,
                 category=category,
                 include_archived=include_archived,
                 limit=limit,
@@ -396,8 +423,16 @@ class MemoryService:
                     item for item in items
                     if item["valid_to_ms"] is None or int(item["valid_to_ms"]) > now_ms
                 ]
+        if start_ms is not None or end_ms is not None:
+            items = [
+                item for item in items
+                if (start_ms is None or int(item["sort_ms"]) >= start_ms)
+                and (end_ms is None or int(item["sort_ms"]) <= end_ms)
+            ]
         now_ms = int(self.store._now().timestamp() * 1000)
         for item in items:
+            if requested_mode == "semantic" and item.get("why") == "语义相似度":
+                continue
             score, why = self._score(item, now_ms, requested_mode)
             item["score"] = score
             item["why"] = why
@@ -462,6 +497,7 @@ class MemoryService:
             confirmation_message_id=confirmation,
             session_id=sid,
         )
+        self._index_vector(result.item_id)
         return self._attach_bootstrap({"item_id": result.item_id, "event_id": result.event_id}, sid, bootstrap)
 
     def memory_forget(
@@ -476,6 +512,8 @@ class MemoryService:
         target = self.store.get_item(item_id)
         self.check_write_scope(target["scope"])
         result = self.store.forget(item_id, granularity=granularity, reason=reason)
+        if self.vector is not None:
+            self.vector.delete_item(item_id)
         return self._attach_bootstrap({"item_id": item_id, "event_id": result.event_id}, sid, bootstrap)
 
     def memory_profile(self, *, session_id: str | None = None) -> dict:
@@ -514,6 +552,7 @@ class MemoryService:
                 session_id=sid,
                 source={"client": self.profile, "conversation_id": sid},
             )
+            self._index_vector(result.item_id)
             results["summary_event"] = result.event_id
         loop_ids = []
         for loop in open_loops or []:
@@ -526,6 +565,7 @@ class MemoryService:
                 session_id=sid,
                 source={"client": self.profile, "conversation_id": sid},
             )
+            self._index_vector(result.item_id)
             loop_ids.append(result.item_id)
         if loop_ids:
             results["open_loop_ids"] = loop_ids
@@ -535,6 +575,159 @@ class MemoryService:
         self.store.conn.execute("DELETE FROM sessions WHERE session_id=?", (sid,))
         results["ended"] = True
         return self._attach_bootstrap(results, sid, bootstrap)
+
+    # -- maintenance ------------------------------------------------------------
+
+    def _require_maintenance(self) -> None:
+        if not self.maintenance:
+            raise ScopeForbidden("maintenance tools require a maintenance transport")
+
+    def _open_task_exists(self, task_type: str, target_id: str | None) -> bool:
+        row = self.store.conn.execute(
+            "SELECT 1 FROM maintenance_tasks WHERE task_type=? AND COALESCE(target_id,'')=? AND status IN ('pending','claimed') LIMIT 1",
+            (task_type, target_id or ""),
+        ).fetchone()
+        return row is not None
+
+    def maintenance_enqueue(self, task_type: str, payload: dict[str, Any] | None = None, *, target_id: str | None = None) -> dict:
+        self._require_maintenance()
+        if task_type not in {"gistify", "reflect", "personality_card", "session_summary"}:
+            raise TaskInvalid(f"unknown maintenance task type: {task_type}")
+        if self._open_task_exists(task_type, target_id):
+            return {"task_id": None, "deduplicated": True}
+        task_id = self.store.enqueue_task(task_type, payload or {}, target_id=target_id)
+        return {"task_id": task_id, "deduplicated": False}
+
+    def maintenance_scan(self) -> dict:
+        self._require_maintenance()
+        tasks: list[str] = []
+        personality = self._query("core", category="personality", limit=100)
+        card = [row for row in personality if row["canonical_key"] == PERSONALITY_CARD_KEY and row["status"] == "active"]
+        if card:
+            known = set(self.store._derivations_for(card[0]["item_id"]))
+            evidence_ids = [row["item_id"] for row in personality if row["item_id"] != card[0]["item_id"]]
+            if any(item_id not in known for item_id in evidence_ids):
+                result = self.maintenance_enqueue(
+                    "personality_card",
+                    {"source_ids": evidence_ids},
+                    target_id=card[0]["item_id"],
+                )
+                if result["task_id"]:
+                    tasks.append(result["task_id"])
+        elif personality:
+            result = self.maintenance_enqueue(
+                "personality_card",
+                {"source_ids": [row["item_id"] for row in personality]},
+            )
+            if result["task_id"]:
+                tasks.append(result["task_id"])
+
+        # Compress old, low-importance, non-personality details into gist.
+        rows = self.store.search("", scopes=["chat", "work"], limit=500)
+        for row in rows:
+            if row.get("pinned") or row.get("category") == "personality" or row.get("fidelity") != "full":
+                continue
+            age_days = (self.store._now().timestamp() * 1000 - int(row["sort_ms"])) / 86400000
+            if age_days > 180 and float(row.get("importance", 0)) < 0.4:
+                result = self.maintenance_enqueue("gistify", target_id=row["item_id"])
+                if result["task_id"]:
+                    tasks.append(result["task_id"])
+        return {"task_ids": tasks}
+
+    def maintenance_next_task(self, *, session_id: str | None = None) -> dict:
+        sid, bootstrap = self._ensure_session(session_id)
+        self._require_maintenance()
+        task = self.store.claim_task()
+        return self._attach_bootstrap({"task": task}, sid, bootstrap)
+
+    def maintenance_submit(self, *, session_id: str | None = None, task_id: str, result: dict[str, Any]) -> dict:
+        sid, bootstrap = self._ensure_session(session_id)
+        self._require_maintenance()
+        if not task_id or not isinstance(result, dict):
+            raise TaskInvalid("maintenance_submit requires task_id and result")
+        task = self.store.get_task(task_id)
+        if task["status"] not in {"pending", "claimed"}:
+            raise TaskInvalid(f"maintenance task is already {task['status']}")
+        task_type = task["task_type"]
+        try:
+            if task_type == "gistify":
+                target_id = task.get("target_id") or result.get("target_id")
+                if not target_id or not result.get("gist_text"):
+                    raise TaskInvalid("gistify result requires target_id and gist_text")
+                event = self.store.gistify(
+                    target_id,
+                    str(result["gist_text"]),
+                    fidelity=str(result.get("fidelity", "summary")),
+                    gist_by_item_id=result.get("gist_by_item_id") or {},
+                )
+                applied = {"event_id": event.event_id, "item_id": event.item_id}
+            elif task_type == "reflect":
+                text = str(result.get("text") or "").strip()
+                derived = result.get("derived_from") or task["payload"].get("derived_from") or []
+                if not text or not derived:
+                    raise TaskInvalid("reflect result requires text and derived_from")
+                event = self.store.reflect(
+                    scope=str(result.get("scope") or task["payload"].get("scope") or "chat"),
+                    category=str(result.get("category") or "episodic"),
+                    kind=str(result.get("kind") or "reflection"),
+                    text=text,
+                    derived_from=derived,
+                    tags=result.get("tags") or ["maintenance_reflection"],
+                    source={"client": "maintenance", "task_id": task_id},
+                )
+                applied = {"event_id": event.event_id, "item_id": event.item_id}
+            elif task_type == "personality_card":
+                text = str(result.get("text") or "").strip()
+                derived = result.get("derived_from") or task["payload"].get("source_ids") or []
+                if not text or not derived:
+                    raise TaskInvalid("personality_card result requires text and derived_from")
+                if count_tokens(text) > self.settings.session.personality_max_tokens:
+                    raise TaskInvalid("personality card exceeds token budget")
+                if task.get("target_id"):
+                    event = self.store.update(
+                        str(task["target_id"]),
+                        {"text": text, "derived_from": derived},
+                        source={"client": "maintenance", "task_id": task_id},
+                        user_confirmed=True,
+                        confirmation_message_id=f"maintenance:{task_id}",
+                    )
+                else:
+                    event = self.store.reflect(
+                        scope="core",
+                        category="personality",
+                        kind="reflection",
+                        text=text,
+                        canonical_key=PERSONALITY_CARD_KEY,
+                        derived_from=derived,
+                        source={"client": "maintenance", "task_id": task_id},
+                        user_confirmed=True,
+                        confirmation_message_id=f"maintenance:{task_id}",
+                    )
+                applied = {"event_id": event.event_id, "item_id": event.item_id}
+            elif task_type == "session_summary":
+                text = str(result.get("text") or "").strip()
+                conversation_id = result.get("conversation_id") or task["payload"].get("conversation_id")
+                if not text or not conversation_id:
+                    raise TaskInvalid("session_summary result requires text and conversation_id")
+                scope = str(task["payload"].get("scope") or ("chat" if self.profile == "chat" else "work"))
+                event = self.store.reflect(
+                    scope=scope,
+                    category="episodic",
+                    kind="reflection",
+                    text=text,
+                    conversation_id=str(conversation_id),
+                    tags=["session_summary"],
+                    source={"client": "maintenance", "task_id": task_id},
+                )
+                applied = {"event_id": event.event_id, "item_id": event.item_id}
+            else:
+                raise TaskInvalid(f"unknown maintenance task type: {task_type}")
+        except Exception as exc:
+            self.store.submit_task(task_id, error=str(exc))
+            raise
+        self._index_vector(applied.get("item_id"))
+        completed = self.store.submit_task(task_id, applied)
+        return self._attach_bootstrap({"task_id": task_id, "status": completed["status"], "applied": applied}, sid, bootstrap)
 
     # -- diary tools ------------------------------------------------------------
 
@@ -579,21 +772,36 @@ class MemoryService:
         decisions: list[str] | None = None,
         blockers: list[str] | None = None,
         next_steps: list[str] | None = None,
+        tags: list[str] | None = None,
         visibility: str = "chat",
     ) -> dict:
         sid, bootstrap = self._ensure_session(session_id)
         if self.profile != "work":
             raise ScopeForbidden("only the work profile can publish diary entries")
-        result = self.store.publish_diary(
+        clean = redact_diary_fields(
             project=project,
             date=date,
             title=title,
             summary=summary,
-            decisions=decisions,
-            blockers=blockers,
-            next_steps=next_steps,
+            decisions=decisions or [],
+            blockers=blockers or [],
+            next_steps=next_steps or [],
+            tags=tags or [],
+            custom_terms=self.settings.redaction_custom_terms,
+            extra_patterns=self.settings.redaction_value_patterns,
+        )
+        result = self.store.publish_diary(
+            project=clean["project"],
+            date=clean["date"],
+            title=clean["title"],
+            summary=clean["summary"],
+            decisions=clean["decisions"],
+            blockers=clean["blockers"],
+            next_steps=clean["next_steps"],
+            tags=clean["tags"],
             visibility=visibility,
-            source={"client": "work", "type": "diary", "project": project},
+            source={"client": "work", "type": "diary", "project": clean["project"]},
             session_id=sid,
         )
+        self._index_vector(result.item_id)
         return self._attach_bootstrap({"item_id": result.item_id, "event_id": result.event_id}, sid, bootstrap)

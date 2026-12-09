@@ -14,10 +14,15 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import __version__
+from .backup import create_backup, generate_key, prune_backups, restore_backup
+from .diary import parse_diary_file
 from .config import load_settings
 from .db import connect, healthcheck, migrate
 from .errors import SteelheadError
 from .models import EventType
+from .service import MemoryService
+from .snapshot import build_profile_snapshot
+from .vector import VectorIndex
 from .store import Store
 from .timeutil import UTC, format_rfc3339, resolve_time_expression
 
@@ -304,9 +309,11 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_review(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
     store = _open_store(args)
     try:
         result = store.review(args.id, approve=args.approve, reviewer=args.reviewer, reason=args.reason)
+        build_profile_snapshot(store, settings)
     finally:
         store.close()
     payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
@@ -326,9 +333,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_forget(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
     store = _open_store(args)
     try:
         result = store.forget(args.id, granularity=args.granularity, reason=args.reason)
+        build_profile_snapshot(store, settings)
     finally:
         store.close()
     payload = {"ok": True, "event_seq": result.seq, "event_id": result.event_id, "item_id": result.item_id}
@@ -376,9 +385,13 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
 
 
 def cmd_index_rebuild(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
     store = _open_store(args)
     try:
-        if args.fts_only:
+        if args.vector:
+            index = VectorIndex(store, settings)
+            payload = {"ok": True, "vectors": index.rebuild()}
+        elif args.fts_only:
             count = store.rebuild_fts()
             payload = {"ok": True, "fts": count}
         else:
@@ -391,13 +404,37 @@ def cmd_index_rebuild(args: argparse.Namespace) -> int:
 
 def cmd_backup(args: argparse.Namespace) -> int:
     settings = load_settings(args.home, db_override=args.db)
-    destination = Path(args.to) if args.to else settings.paths.backups / f"steelhead-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}.sqlite"
+    encrypt = settings.backup_encrypt and not args.no_encrypt
+    suffix = ".sqlite.enc" if encrypt else ".sqlite"
+    destination = Path(args.to) if args.to else settings.paths.backups / f"steelhead-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}{suffix}"
+    if encrypt and not destination.name.endswith(".enc"):
+        destination = destination.with_name(destination.name + ".enc")
     store = _open_store(args)
     try:
-        path = store.backup(destination)
+        path = create_backup(store, destination, key_path=settings.backup_key_path if encrypt else None)
     finally:
         store.close()
-    _print_json({"ok": True, "backup": str(path)}) if args.json else print(f"backup written: {path}")
+    removed = []
+    if destination.parent.resolve() == settings.paths.backups.resolve():
+        removed = [str(path) for path in prune_backups(settings.paths.backups, settings.backup_retain)]
+    payload = {"ok": True, "backup": str(path), "encrypted": encrypt, "pruned": removed}
+    _print_json(payload) if args.json else print(f"backup written: {path}")
+    return 0
+
+
+def cmd_backup_keygen(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    path = generate_key(settings.backup_key_path, force=args.force)
+    _print_json({"ok": True, "key": str(path)}) if args.json else print(f"backup key written: {path}")
+    return 0
+
+
+def cmd_backup_restore(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    destination = Path(args.to) if args.to else settings.paths.database
+    key_path = Path(args.key) if args.key else (settings.backup_key_path if args.from_file.endswith(".enc") else None)
+    path = restore_backup(args.from_file, destination, key_path=key_path, yes=args.yes)
+    _print_json({"ok": True, "restored": str(path)}) if args.json else print(f"restored: {path}")
     return 0
 
 
@@ -410,6 +447,89 @@ def cmd_export(args: argparse.Namespace) -> int:
     finally:
         store.close()
     _print_json({"ok": True, "export": str(path)}) if args.json else print(f"events exported: {path}")
+    return 0
+
+
+def cmd_diary_publish(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    entry = parse_diary_file(args.file)
+    store = Store(
+        settings.paths.database,
+        busy_timeout_ms=settings.busy_timeout_ms,
+        timezone=settings.timezone,
+        fts_enabled=settings.fts_enabled,
+        review_delay_hours=settings.core_review_delay_hours,
+    )
+    service = MemoryService(store, settings, "work")
+    try:
+        result = service.diary_publish(
+            project=entry.project,
+            date=entry.date,
+            title=entry.title,
+            summary=entry.summary,
+            decisions=entry.decisions,
+            blockers=entry.blockers,
+            next_steps=entry.next_steps,
+            tags=entry.tags,
+            visibility=entry.visibility,
+        )
+    finally:
+        store.close()
+    _print_json({"ok": True, **result}) if args.json else print(f"published diary {result['item_id']}")
+    return 0
+
+
+def _maintenance_service(args: argparse.Namespace) -> MemoryService:
+    settings = load_settings(args.home, db_override=args.db)
+    store = Store(
+        settings.paths.database,
+        busy_timeout_ms=settings.busy_timeout_ms,
+        timezone=settings.timezone,
+        fts_enabled=settings.fts_enabled,
+        review_delay_hours=settings.core_review_delay_hours,
+    )
+    return MemoryService(store, settings, "chat", maintenance=True)
+
+
+def cmd_maintenance_enqueue(args: argparse.Namespace) -> int:
+    service = _maintenance_service(args)
+    try:
+        payload = json.loads(args.payload_json) if args.payload_json else {}
+        result = service.maintenance_enqueue(args.task_type, payload, target_id=args.target)
+    finally:
+        service.store.close()
+    _print_json({"ok": True, **result}) if args.json else print(_json(result))
+    return 0
+
+
+def cmd_maintenance_scan(args: argparse.Namespace) -> int:
+    service = _maintenance_service(args)
+    try:
+        result = service.maintenance_scan()
+    finally:
+        service.store.close()
+    _print_json({"ok": True, **result}) if args.json else print(_json(result))
+    return 0
+
+
+def cmd_maintenance_next(args: argparse.Namespace) -> int:
+    service = _maintenance_service(args)
+    try:
+        result = service.maintenance_next_task()
+    finally:
+        service.store.close()
+    _print_json(result) if args.json else print(_json(result))
+    return 0
+
+
+def cmd_maintenance_submit(args: argparse.Namespace) -> int:
+    service = _maintenance_service(args)
+    try:
+        result = json.loads(args.result_json)
+        result = service.maintenance_submit(task_id=args.task_id, result=result)
+    finally:
+        service.store.close()
+    _print_json({"ok": True, **result}) if args.json else print(_json(result))
     return 0
 
 
@@ -426,6 +546,17 @@ def cmd_profile(args: argparse.Namespace) -> int:
             print("no personality memories")
         for item in items:
             _print_item(item, full=True)
+    return 0
+
+
+def cmd_profile_build(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home, db_override=args.db)
+    store = _open_store(args)
+    try:
+        path = build_profile_snapshot(store, settings)
+    finally:
+        store.close()
+    _print_json({"ok": True, "profile": str(path)}) if args.json else print(f"profile snapshot written: {path}")
     return 0
 
 
@@ -540,9 +671,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_pending)
 
-    p = sub.add_parser("profile", help="show personality memories")
+    p = sub.add_parser("profile", help="show personality memories or build profile.md")
     p.add_argument("--json", action="store_true")
+    profile_sub = p.add_subparsers(dest="profile_command")
+    pp = profile_sub.add_parser("build")
+    pp.add_argument("--json", action="store_true")
+    pp.set_defaults(func=cmd_profile_build)
     p.set_defaults(func=cmd_profile)
+
+    p = sub.add_parser("diary", help="work diary bridge")
+    diary_sub = p.add_subparsers(dest="diary_command", required=True)
+    dp = diary_sub.add_parser("publish")
+    dp.add_argument("file")
+    dp.add_argument("--json", action="store_true")
+    dp.set_defaults(func=cmd_diary_publish)
+
+    p = sub.add_parser("maintenance", help="maintenance task queue")
+    maint_sub = p.add_subparsers(dest="maintenance_command", required=True)
+    mp = maint_sub.add_parser("enqueue")
+    mp.add_argument("task_type", choices=["gistify", "reflect", "personality_card", "session_summary"])
+    mp.add_argument("--target")
+    mp.add_argument("--payload-json")
+    mp.add_argument("--json", action="store_true")
+    mp.set_defaults(func=cmd_maintenance_enqueue)
+    mp = maint_sub.add_parser("scan")
+    mp.add_argument("--json", action="store_true")
+    mp.set_defaults(func=cmd_maintenance_scan)
+    mp = maint_sub.add_parser("next")
+    mp.add_argument("--json", action="store_true")
+    mp.set_defaults(func=cmd_maintenance_next)
+    mp = maint_sub.add_parser("submit")
+    mp.add_argument("task_id")
+    mp.add_argument("--result-json", required=True)
+    mp.add_argument("--json", action="store_true")
+    mp.set_defaults(func=cmd_maintenance_submit)
 
     p = sub.add_parser("rebuild", help="rebuild all materialized views in place")
     p.add_argument("--json", action="store_true")
@@ -552,13 +714,28 @@ def build_parser() -> argparse.ArgumentParser:
     index_sub = p.add_subparsers(dest="index_command", required=True)
     ip = index_sub.add_parser("rebuild", help="rebuild derived indexes")
     ip.add_argument("--fts-only", action="store_true")
+    ip.add_argument("--vector", action="store_true")
     ip.add_argument("--json", action="store_true")
     ip.set_defaults(func=cmd_index_rebuild)
 
     p = sub.add_parser("backup", help="create an online SQLite backup")
     p.add_argument("--to")
+    p.add_argument("--no-encrypt", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("backup-keygen", help="create a Fernet backup key")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_backup_keygen)
+
+    p = sub.add_parser("backup-restore", help="restore a validated backup (stop the server first)")
+    p.add_argument("from_file")
+    p.add_argument("--to")
+    p.add_argument("--key")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_backup_restore)
 
     p = sub.add_parser("export", help="export events")
     export_sub = p.add_subparsers(dest="export_command", required=True)

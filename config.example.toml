@@ -1,0 +1,78 @@
+[server]
+mode = "http"
+bind = "127.0.0.1"
+allowed_hosts = ["127.0.0.1", "localhost", "your-host.your-tailnet.ts.net"]
+port = 8787
+timezone = "Asia/Shanghai"
+
+[stdio]
+profile = "chat"
+
+[http.routes.chat]
+path = "/mcp"
+profile = "chat"
+token_env = "STEELHEAD_CHAT_TOKEN"
+maintenance = false
+
+[http.routes.work]
+path = "/mcp/work"
+profile = "work"
+token_env = "STEELHEAD_WORK_TOKEN"
+maintenance = false
+
+[http.routes.maintenance_chat]
+path = "/mcp/maintenance/chat"
+profile = "chat"
+token_env = "STEELHEAD_CHAT_MAINT_TOKEN"
+maintenance = true
+
+[storage]
+busy_timeout_ms = 5000
+path = "data/steelhead.sqlite"
+fts_enabled = true
+
+[session]
+idle_timeout_minutes = 120
+budget_tokens = 2500
+personality_max_tokens = 600
+max_items = 15
+recent_episodic_days = 7
+core_review_delay_hours = 24
+
+[session.chat]
+budget_tokens = 2500
+recent_episodic_days = 7
+
+[session.work]
+budget_tokens = 2700
+recent_episodic_days = 14
+
+[ranking]
+fts = 0.55
+recency = 0.20
+importance = 0.15
+retention = 0.10
+recency_half_life_days = 30
+
+[fts]
+max_query_terms = 16
+
+[backup]
+dir = "backups"
+daily = true
+encrypt = true
+key_path = "backup.key"
+retain = 14
+
+[embeddings]
+enabled = false
+provider = "fastembed"
+model = "BAAI/bge-m3"
+dim = 1024
+
+[redaction]
+custom_terms = []
+value_patterns = ["sk-", "ghp_", "xox[bp]-", "AKIA", "JWT", "PEM"]
+
+[consolidation]
+schedule = "daily"

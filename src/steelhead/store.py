@@ -540,6 +540,7 @@ class Store:
         else:
             self._update_item(item_id, status="purged", text=None, gist_text=None, fidelity="gist", updated_event_seq=int(row["seq"]))
         self._delete_fts(item_id)
+        self.conn.execute("DELETE FROM memory_vectors WHERE item_id=?", (item_id,))
         return item_id
 
     # -- content events ---------------------------------------------------------
@@ -762,6 +763,7 @@ class Store:
                 continue
             self._update_item(item_id, status="deleted", updated_event_seq=int(row["seq"]))
             self._delete_fts(item_id)
+            self.conn.execute("DELETE FROM memory_vectors WHERE item_id=?", (item_id,))
             deleted.add(item_id)
         self._cascade_forget(deleted, int(row["seq"]))
         return target_id
@@ -786,6 +788,11 @@ class Store:
                 updated_event_seq=int(row["seq"]),
             )
             self._delete_fts(item_id)
+        vector_placeholders = ",".join("?" for _ in ids)
+        self.conn.execute(
+            f"DELETE FROM memory_vectors WHERE item_id IN ({vector_placeholders})",
+            ids,
+        )
         placeholders = ",".join("?" for _ in ids)
         self.conn.execute(
             f"DELETE FROM memory_derivations WHERE derived_id IN ({placeholders}) OR source_id IN ({placeholders})",
@@ -1227,6 +1234,7 @@ class Store:
             self.conn.execute("DELETE FROM memory_items")
             self.conn.execute("DELETE FROM memory_fts")
             self.conn.execute("DELETE FROM memory_derivations")
+            self.conn.execute("DELETE FROM memory_vectors")
             events = self.conn.execute("SELECT * FROM memory_events ORDER BY seq").fetchall()
             for event in events:
                 self._apply_event(event)
@@ -1323,6 +1331,76 @@ class Store:
             "memory_derivations": int(self.conn.execute("SELECT count(*) FROM memory_derivations").fetchone()[0]),
         }
         return report
+
+    def enqueue_task(self, task_type: str, payload: dict[str, Any], *, target_id: str | None = None) -> str:
+        task_id = uuid7()
+        now = format_rfc3339(self._now())
+        with self._tx():
+            self.conn.execute(
+                "INSERT INTO maintenance_tasks(task_id, task_type, target_id, status, payload_json, created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (task_id, task_type, target_id, "pending", json.dumps(payload, ensure_ascii=False), now),
+            )
+        return task_id
+
+    def get_task(self, task_id: str) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM maintenance_tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"maintenance task not found: {task_id}")
+        return self._task_to_dict(row)
+
+    @staticmethod
+    def _task_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["payload"] = json.loads(data.pop("payload_json") or "{}")
+        if data.get("result_json"):
+            data["result"] = json.loads(data["result_json"])
+        if data.get("error_json"):
+            data["error"] = json.loads(data["error_json"])
+        return data
+
+    def claim_task(self) -> dict[str, Any] | None:
+        with self._tx():
+            row = self.conn.execute(
+                "SELECT * FROM maintenance_tasks WHERE status='pending' ORDER BY created_at, task_id LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            now = format_rfc3339(self._now())
+            self.conn.execute(
+                "UPDATE maintenance_tasks SET status='claimed', claimed_at=? WHERE task_id=?",
+                (now, row["task_id"]),
+            )
+            return self.get_task(str(row["task_id"]))
+
+    def submit_task(self, task_id: str, result: dict[str, Any] | None = None, *, error: str | None = None) -> dict[str, Any]:
+        task = self.get_task(task_id)
+        if task["status"] not in {"pending", "claimed"}:
+            raise InvalidState(f"maintenance task is already {task['status']}")
+        now = format_rfc3339(self._now())
+        status = "failed" if error else "completed"
+        with self._tx():
+            self.conn.execute(
+                "UPDATE maintenance_tasks SET status=?, result_json=?, error_json=?, completed_at=? WHERE task_id=?",
+                (
+                    status,
+                    json.dumps(result, ensure_ascii=False) if result is not None else None,
+                    json.dumps({"message": error}, ensure_ascii=False) if error else None,
+                    now,
+                    task_id,
+                ),
+            )
+        return self.get_task(task_id)
+
+    def list_tasks(self, *, status: str | None = None) -> list[dict[str, Any]]:
+        if status:
+            rows = self.conn.execute(
+                "SELECT * FROM maintenance_tasks WHERE status=? ORDER BY created_at",
+                (status,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM maintenance_tasks ORDER BY created_at").fetchall()
+        return [self._task_to_dict(row) for row in rows]
 
     def health(self) -> dict[str, Any]:
         return healthcheck(self.conn)

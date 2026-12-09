@@ -21,6 +21,7 @@ REQUIRED_TABLES = (
     "memory_items",
     "memory_fts",
     "memory_derivations",
+    "memory_vectors",
     "sessions",
     "maintenance_tasks",
     "schema_migrations",

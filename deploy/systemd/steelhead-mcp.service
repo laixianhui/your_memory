@@ -1,0 +1,20 @@
+[Unit]
+Description=Steelhead personal memory MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=steelhead
+Group=steelhead
+WorkingDirectory=/opt/steelhead
+Environment=STEELHEAD_HOME=/var/lib/steelhead
+EnvironmentFile=/etc/steelhead.env
+ExecStart=/opt/steelhead/.venv/bin/steelhead-mcp --transport http
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -138,3 +138,33 @@ def test_mcp_call_tool_returns_memory_payload(runtime):
     text = result.content[0].text
     assert "session_id" in text
     assert "personality_card_missing" in text
+
+
+def test_http_mcp_initialize_with_correct_token(runtime, monkeypatch):
+    settings, store, chat, work = runtime
+    monkeypatch.setenv("STEELHEAD_CHAT_TOKEN", "chat-token")
+    monkeypatch.setenv("STEELHEAD_WORK_TOKEN", "work-token")
+    monkeypatch.setenv("STEELHEAD_CHAT_MAINT_TOKEN", "maint-token")
+    app = create_http_app(settings)
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "pytest", "version": "0.1"},
+        },
+    }
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.post(
+            "/mcp",
+            headers={
+                "Authorization": "Bearer chat-token",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json=body,
+        )
+        assert response.status_code == 200, response.text
+        assert "steelhead" in response.text.lower()

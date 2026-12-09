@@ -11,11 +11,17 @@ dependencies = [
   "mcp>=2.3,<3",
   "uvicorn>=0.30",
   "starlette>=0.37",
+  "cryptography>=41",
+  "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
+]
+vector = [
+  "sqlite-vec>=0.1.6",
+  "fastembed>=0.4",
 ]
 
 [project.scripts]

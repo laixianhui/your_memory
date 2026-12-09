@@ -11,6 +11,7 @@ DEFAULT_CONFIG_TOML = """# Steelhead configuration
 [server]
 mode = "stdio"
 bind = "127.0.0.1"
+allowed_hosts = ["127.0.0.1", "localhost"]
 port = 8787
 timezone = "Asia/Shanghai"
 
@@ -111,6 +112,7 @@ class Settings:
     paths: Paths
     mode: str = "stdio"
     bind: str = "127.0.0.1"
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost")
     port: int = 8787
     timezone: str = "Asia/Shanghai"
     busy_timeout_ms: int = 5000
@@ -262,6 +264,7 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
         paths=resolved_paths,
         mode=str(server.get("mode", "stdio")),
         bind=str(server.get("bind", "127.0.0.1")),
+        allowed_hosts=tuple(server.get("allowed_hosts", ["127.0.0.1", "localhost"])),
         port=int(server.get("port", 8787)),
         timezone=str(server.get("timezone", "Asia/Shanghai")),
         busy_timeout_ms=int(storage.get("busy_timeout_ms", 5000)),

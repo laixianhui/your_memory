@@ -1,0 +1,10 @@
+[Unit]
+Description=Steelhead encrypted daily backup
+After=steelhead-mcp.service
+
+[Service]
+Type=oneshot
+User=steelhead
+Group=steelhead
+Environment=STEELHEAD_HOME=/var/lib/steelhead
+ExecStart=/opt/steelhead/.venv/bin/steelhead --home /var/lib/steelhead backup

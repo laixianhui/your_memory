@@ -32,6 +32,7 @@ from .errors import (
 )
 from .service import MemoryService
 from .store import Store
+from mcp.server.transport_security import TransportSecuritySettings
 
 
 def _service(settings: Settings, profile: str, maintenance: bool = False) -> MemoryService:
@@ -327,7 +328,14 @@ def create_http_app(settings: Settings) -> Starlette:
         route_tokens[token] = route
         service = _service(settings, route.profile, route.maintenance)
         server = build_server(service, maintenance=route.maintenance)
-        subapp = server.streamable_http_app(streamable_http_path="/", host=settings.bind)
+        subapp = server.streamable_http_app(
+            streamable_http_path="/",
+            host=settings.bind,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=list(settings.allowed_hosts),
+            ),
+        )
         subapps.append(subapp)
         mounts.append(Mount(route.path, app=BearerAuth(subapp, token=token, route=route, all_tokens=route_tokens)))
 
