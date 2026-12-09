@@ -143,6 +143,7 @@ class VectorIndex:
         end_ms: int | None = None,
         include_archived: bool = False,
         limit: int = 20,
+        diary_visibility: str | None = None,
     ) -> list[dict]:
         if not self.available:
             raise ModeUnavailable("semantic retrieval is disabled")
@@ -157,6 +158,7 @@ class VectorIndex:
             end_ms=end_ms,
             include_archived=include_archived,
             limit=1000,
+            diary_visibility=diary_visibility,
         )
         if not candidates:
             return []

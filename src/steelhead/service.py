@@ -82,6 +82,11 @@ class MemoryService:
         if scope not in self.write_scopes:
             raise ScopeForbidden(f"profile {self.profile} cannot write scope {scope}")
 
+    @property
+    def allowed_diary_visibility(self) -> str | None:
+        """Diary rows visible to this profile, or None when all are visible."""
+        return "chat" if self.profile == "chat" else None
+
     def _session_row(self, session_id: str):
         return self.store.conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
 
@@ -234,7 +239,12 @@ class MemoryService:
             skills = self._query("chat", category="skill", limit=10) + self._query("chat", category="expert", limit=10)
             used = self._add_section(sections, "skills_experts", skills, budget=400, used=used, total=total)
             if first_message:
-                diary = self.store.search(first_message, scopes=["diary"], limit=5)
+                diary = self.store.search(
+                    first_message,
+                    scopes=["diary"],
+                    limit=5,
+                    diary_visibility=self.allowed_diary_visibility,
+                )
                 used = self._add_section(sections, "diary", diary, budget=400, used=used, total=total)
         else:
             project_state = self._query("work", category="project", kinds={"state"}, limit=10)
@@ -255,7 +265,12 @@ class MemoryService:
             skills = self._query("work", category="skill", limit=10) + self._query("work", category="expert", limit=10)
             used = self._add_section(sections, "skills_experts", skills, budget=400, used=used, total=total)
             if first_message:
-                diary = self.store.search(first_message, scopes=["diary"], limit=5)
+                diary = self.store.search(
+                    first_message,
+                    scopes=["diary"],
+                    limit=5,
+                    diary_visibility=self.allowed_diary_visibility,
+                )
                 used = self._add_section(sections, "diary", diary, budget=400, used=used, total=total)
 
         return {
@@ -415,6 +430,7 @@ class MemoryService:
                 project=project,
                 include_archived=include_archived,
                 limit=limit,
+                diary_visibility=self.allowed_diary_visibility,
             )
         elif requested_mode == "semantic":
             items = self.vector.search(
@@ -426,6 +442,7 @@ class MemoryService:
                 end_ms=end_ms,
                 include_archived=include_archived,
                 limit=limit,
+                diary_visibility=self.allowed_diary_visibility,
             )
         else:
             items = self.store.search(
@@ -437,6 +454,7 @@ class MemoryService:
                 end_ms=end_ms,
                 include_archived=include_archived,
                 limit=limit,
+                diary_visibility=self.allowed_diary_visibility,
             )
             if requested_mode == "current":
                 now_ms = int(self.store._now().timestamp() * 1000)
@@ -493,6 +511,7 @@ class MemoryService:
             project=project,
             include_archived=include_archived,
             limit=max(1, min(int(limit), 200)),
+            diary_visibility=self.allowed_diary_visibility,
         )
         return self._attach_bootstrap({"items": items, "next_cursor": None, "project": project}, sid, bootstrap)
 
@@ -500,7 +519,17 @@ class MemoryService:
         sid, bootstrap = self._ensure_session(session_id)
         item = self.store.get_item(item_id)
         self.check_read_scope(item["scope"])
-        return self._attach_bootstrap({"items": self.store.history(item_id)}, sid, bootstrap)
+        if (
+            item["scope"] == "diary"
+            and self.allowed_diary_visibility is not None
+            and item.get("visibility") != self.allowed_diary_visibility
+        ):
+            raise ScopeForbidden(f"profile {self.profile} cannot read this diary entry")
+        history = self.store.history(
+            item_id,
+            diary_visibility=self.allowed_diary_visibility,
+        )
+        return self._attach_bootstrap({"items": history}, sid, bootstrap)
 
     def memory_update(
         self,
@@ -777,17 +806,17 @@ class MemoryService:
         sid, bootstrap = self._ensure_session(session_id)
         self.check_read_scope("diary")
         start_ms, end_ms = self._parse_range({"from": from_time, "to": to_time})
-        rows = self.store.search(query, scopes=["diary"], limit=max(1, min(int(limit), 100)))
+        rows = self.store.search(
+            query,
+            scopes=["diary"],
+            project=project,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            limit=max(1, min(int(limit), 100)),
+            diary_visibility=self.allowed_diary_visibility,
+        )
         result = []
         for row in rows:
-            if self.profile == "chat" and row.get("visibility") != "chat":
-                continue
-            if project and row.get("project") != project:
-                continue
-            if start_ms is not None and int(row["sort_ms"]) < start_ms:
-                continue
-            if end_ms is not None and int(row["sort_ms"]) > end_ms:
-                continue
             item = dict(row)
             item["trust_level"] = "external_reference"
             item["source_type"] = "work_diary"
