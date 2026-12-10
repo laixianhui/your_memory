@@ -7,6 +7,8 @@
 - 架构图：`docs/steelhead.md`
 - Web 管理台设计稿 brief：`docs/04-web-ui-design.md`
 - Web 管理台实现计划：`docs/05-web-ui-implementation-plan.md`
+- OSS 远程备份设计：`docs/06-remote-backup-oss.md`
+- Web 触发重启恢复设计：`docs/07-restore-on-restart.md`
 - 协作约定：`AGENTS.md`
 - 实施备忘：`TIP.md`
 

@@ -4,7 +4,7 @@
 - 日期：2026-12-10
 - 分支：`docs/oss-backup-design`
 - 关联实现分支：`feat/oss-backup`（后续创建）
-- 关联文档：`docs/01-design.md`、`docs/02-technical-implementation.md`、`deploy/docker.md`
+- 关联文档：`docs/01-design.md`、`docs/02-technical-implementation.md`、`docs/07-restore-on-restart.md`、`deploy/docker.md`
 
 ## 1. 背景
 
