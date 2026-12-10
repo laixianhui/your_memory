@@ -57,6 +57,16 @@ encrypt = true
 key_path = "backup.key"
 retain = 14
 
+[backup.remote]
+enabled = false
+endpoint = ""
+region = "cn-hangzhou"
+bucket = ""
+prefix = "bk/"
+retain_days = 30
+access_key_id_env = "STEELHEAD_OSS_ACCESS_KEY_ID"
+access_key_secret_env = "STEELHEAD_OSS_ACCESS_KEY_SECRET"
+
 [embeddings]
 enabled = false
 provider = "fastembed"
@@ -136,6 +146,14 @@ class Settings:
     backup_encrypt: bool = True
     backup_key_path: Path | None = None
     backup_retain: int = 14
+    backup_remote_enabled: bool = False
+    backup_remote_endpoint: str = ""
+    backup_remote_region: str = "cn-hangzhou"
+    backup_remote_bucket: str = ""
+    backup_remote_prefix: str = "bk/"
+    backup_remote_retain_days: int = 30
+    backup_remote_access_key_id_env: str = "STEELHEAD_OSS_ACCESS_KEY_ID"
+    backup_remote_access_key_secret_env: str = "STEELHEAD_OSS_ACCESS_KEY_SECRET"
     embeddings_enabled: bool = False
     embedding_provider: str = "fastembed"
     embedding_model: str = "BAAI/bge-m3"
@@ -238,6 +256,7 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
     ranking = config.get("ranking", {})
     fts = config.get("fts", {})
     backup_cfg = config.get("backup", {})
+    backup_remote_cfg = backup_cfg.get("remote", {})
     embeddings = config.get("embeddings", {})
     redaction = config.get("redaction", {})
     consolidation = config.get("consolidation", {})
@@ -308,6 +327,18 @@ def load_settings(home: str | Path | None = None, *, db_override: str | Path | N
         backup_encrypt=bool(backup_cfg.get("encrypt", True)),
         backup_key_path=backup_key_path,
         backup_retain=int(backup_cfg.get("retain", 14)),
+        backup_remote_enabled=bool(backup_remote_cfg.get("enabled", False)),
+        backup_remote_endpoint=str(backup_remote_cfg.get("endpoint", "")),
+        backup_remote_region=str(backup_remote_cfg.get("region", "cn-hangzhou")),
+        backup_remote_bucket=str(backup_remote_cfg.get("bucket", "")),
+        backup_remote_prefix=str(backup_remote_cfg.get("prefix", "bk/")),
+        backup_remote_retain_days=int(backup_remote_cfg.get("retain_days", 30)),
+        backup_remote_access_key_id_env=str(
+            backup_remote_cfg.get("access_key_id_env", "STEELHEAD_OSS_ACCESS_KEY_ID")
+        ),
+        backup_remote_access_key_secret_env=str(
+            backup_remote_cfg.get("access_key_secret_env", "STEELHEAD_OSS_ACCESS_KEY_SECRET")
+        ),
         embeddings_enabled=bool(embeddings.get("enabled", False)),
         embedding_provider=str(embeddings.get("provider", "fastembed")),
         embedding_model=str(embeddings.get("model", "BAAI/bge-m3")),

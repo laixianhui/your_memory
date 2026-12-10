@@ -64,6 +64,16 @@ encrypt = true
 key_path = "backup.key"
 retain = 14
 
+[backup.remote]
+enabled = false
+endpoint = "https://oss-cn-hangzhou.aliyuncs.com"
+region = "cn-hangzhou"
+bucket = "your-memory"
+prefix = "bk/"
+retain_days = 30
+access_key_id_env = "STEELHEAD_OSS_ACCESS_KEY_ID"
+access_key_secret_env = "STEELHEAD_OSS_ACCESS_KEY_SECRET"
+
 [embeddings]
 enabled = false
 provider = "fastembed"

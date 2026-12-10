@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
@@ -349,3 +351,26 @@ def test_admin_disabled_by_default(tmp_path, monkeypatch):
     app = create_http_app(settings)
     paths = [getattr(route, "path", "") for route in app.routes]
     assert not any(str(path).startswith("/admin") for path in paths)
+
+
+def test_admin_backup_uploads_when_remote_enabled(admin, monkeypatch):
+    settings, store, _, _ = admin
+    generate_key(settings.backup_key_path)
+    remote_settings = replace(settings, backup_remote_enabled=True)
+    monkeypatch.setattr(
+        "steelhead.admin.service.upload_backup",
+        lambda settings, path: {
+            "bucket": "your-memory",
+            "key": f"bk/{Path(path).name}",
+            "size": 10,
+            "etag": "etag",
+            "request_id": "req",
+        },
+    )
+    monkeypatch.setattr(
+        "steelhead.admin.service.prune_remote",
+        lambda settings: {"deleted": [], "errors": []},
+    )
+    result = AdminService(store, remote_settings).create_backup()
+    assert result["remote"]["bucket"] == "your-memory"
+    assert result["remote"]["key"].startswith("bk/steelhead-")

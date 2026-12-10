@@ -65,6 +65,8 @@ steelhead --home ~/Steelhead doctor --json
 # 加密备份
 steelhead --home ~/Steelhead backup-keygen
 steelhead --home ~/Steelhead backup
+steelhead --home ~/Steelhead backup --no-upload
+steelhead --home ~/Steelhead backup --check-remote
 steelhead --home ~/Steelhead backup-restore <file>.enc --yes
 ```
 

@@ -204,8 +204,26 @@ docker compose cp steelhead:/data/backup.key ./backup.key
 docker compose cp steelhead:/data/backups ./backups-export
 ```
 
+If `[backup.remote]` is enabled, `backup` also uploads the encrypted snapshot to
+`your-memory/bk/` and prunes remote objects older than `retain_days`. The OSS
+credentials come from `.env`:
+
+```dotenv
+STEELHEAD_OSS_ACCESS_KEY_ID=...
+STEELHEAD_OSS_ACCESS_KEY_SECRET=...
+```
+
+Check connectivity without creating a backup:
+
+```bash
+MSYS_NO_PATHCONV=1 docker compose exec steelhead steelhead --home /data backup --check-remote
+```
+
+Use `--no-upload` for a local-only backup.
+
 Store `backup.key` separately from the database and the exported backups. Do not
-commit it to Git.
+commit it to Git. The OSS bucket stores only encrypted backups; it must never
+contain `backup.key`.
 
 To restore, stop the server first and run the CLI in a one-off container:
 

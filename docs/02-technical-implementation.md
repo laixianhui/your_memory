@@ -662,6 +662,10 @@ steelhead backup --to backups/steelhead-2026-12-08.sqlite
 
 - 每日自动备份；
 - 备份文件加密；
+- 可选上传到 OSS `[backup.remote]`，只上传 `.sqlite.enc`，从不上传 `backup.key`；
+- `backup --check-remote` 只读检查桶连通性；
+- `backup --no-upload` 强制只做本地备份；
+- 远程按 `retain_days` 清理旧对象，默认 30 天；
 - 定期恢复到临时目录验证；
 - 备份不参与运行时同步；
 - 可选的 `exports/events-YYYY-MM.jsonl` 仅供审计/迁移。
@@ -1109,6 +1113,16 @@ max_query_terms = 16
 dir = "~/Steelhead/backups"
 daily = true
 encrypt = true
+
+[backup.remote]
+enabled = false
+endpoint = "https://oss-cn-hangzhou.aliyuncs.com"
+region = "cn-hangzhou"
+bucket = "your-memory"
+prefix = "bk/"
+retain_days = 30
+access_key_id_env = "STEELHEAD_OSS_ACCESS_KEY_ID"
+access_key_secret_env = "STEELHEAD_OSS_ACCESS_KEY_SECRET"
 
 [embeddings]
 enabled = false

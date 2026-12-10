@@ -15,11 +15,12 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .backup import create_backup, generate_key, prune_backups, restore_backup
-from .diary import parse_diary_file
 from .config import load_settings
 from .db import connect, healthcheck, migrate
-from .errors import SteelheadError
+from .diary import parse_diary_file
+from .errors import RemoteBackupFailed, SteelheadError
 from .models import EventType
+from .oss_backup import check_remote, prune_remote, upload_backup
 from .service import MemoryService
 from .snapshot import build_profile_snapshot
 from .vector import VectorIndex
@@ -424,7 +425,26 @@ def cmd_index_rebuild(args: argparse.Namespace) -> int:
 
 def cmd_backup(args: argparse.Namespace) -> int:
     settings = load_settings(args.home, db_override=args.db)
+
+    if args.check_remote:
+        remote = check_remote(settings)
+        payload = {"ok": True, "remote": remote}
+        if args.json:
+            _print_json(payload)
+        else:
+            print(
+                "remote backup: "
+                f"{remote['bucket']}/{remote['prefix']} "
+                f"region={remote['region']} objects={remote['objects']}"
+            )
+        return 0
+
     encrypt = settings.backup_encrypt and not args.no_encrypt
+    if settings.backup_remote_enabled and not args.no_upload and not encrypt:
+        raise RemoteBackupFailed(
+            "remote backup requires encryption; use --no-upload or enable backup encryption"
+        )
+
     suffix = ".sqlite.enc" if encrypt else ".sqlite"
     destination = Path(args.to) if args.to else settings.paths.backups / f"steelhead-{datetime.now().strftime('%Y-%m-%d-%H%M%S')}{suffix}"
     if encrypt and not destination.name.endswith(".enc"):
@@ -437,8 +457,33 @@ def cmd_backup(args: argparse.Namespace) -> int:
     removed = []
     if destination.parent.resolve() == settings.paths.backups.resolve():
         removed = [str(path) for path in prune_backups(settings.paths.backups, settings.backup_retain)]
-    payload = {"ok": True, "backup": str(path), "encrypted": encrypt, "pruned": removed}
-    _print_json(payload) if args.json else print(f"backup written: {path}")
+
+    remote = None
+    if settings.backup_remote_enabled and not args.no_upload:
+        try:
+            remote = upload_backup(settings, path)
+            remote_pruned = prune_remote(settings)
+            remote["pruned"] = remote_pruned["deleted"]
+            if remote_pruned["errors"]:
+                remote["prune_errors"] = remote_pruned["errors"]
+        except SteelheadError as exc:
+            raise SteelheadError(
+                f"{exc}; local backup kept at {path}",
+                code=exc.code,
+                details={**exc.details, "local_backup": str(path)},
+            ) from exc
+
+    payload = {"ok": True, "backup": str(path), "encrypted": encrypt, "pruned": removed, "remote": remote}
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"backup written: {path}")
+        if remote:
+            print(f"remote backup: {remote['bucket']}/{remote['key']}")
+            if remote.get("pruned"):
+                print("remote pruned: " + ", ".join(remote["pruned"]))
+            if remote.get("prune_errors"):
+                print("remote prune warnings: " + str(len(remote["prune_errors"])))
     return 0
 
 
@@ -753,6 +798,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("backup", help="create an online SQLite backup")
     p.add_argument("--to")
     p.add_argument("--no-encrypt", action="store_true")
+    p.add_argument("--no-upload", action="store_true", help="skip the configured remote backup target")
+    p.add_argument("--check-remote", action="store_true", help="check the configured remote backup target")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_backup)
 

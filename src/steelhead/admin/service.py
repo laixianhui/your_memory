@@ -13,8 +13,9 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from ..backup import create_backup, prune_backups
+from ..oss_backup import prune_remote, upload_backup
 from ..config import Settings
-from ..errors import InvalidState, NotFound, PolicyProtected, ValidationFailure
+from ..errors import InvalidState, NotFound, PolicyProtected, SteelheadError, ValidationFailure
 from ..fts import escape_like
 from ..store import EventResult, Store
 from ..taxonomy import PERSONALITY_CARD_KEY
@@ -500,6 +501,10 @@ class AdminService:
             "key_path": str(key_path) if key_path else None,
             "encrypt_default": self.settings.backup_encrypt,
             "retain": self.settings.backup_retain,
+            "remote_enabled": self.settings.backup_remote_enabled,
+            "remote_bucket": self.settings.backup_remote_bucket,
+            "remote_prefix": self.settings.backup_remote_prefix,
+            "remote_retain_days": self.settings.backup_remote_retain_days,
         }
 
     def doctor(self) -> dict[str, Any]:
@@ -674,12 +679,29 @@ class AdminService:
             key_path=self.settings.backup_key_path if encrypt else None,
         )
         pruned = [str(item) for item in prune_backups(directory, self.settings.backup_retain)]
+        remote = None
+        if self.settings.backup_remote_enabled:
+            if not encrypt:
+                raise ValidationFailure("远程备份要求启用加密；请启用 backup.encrypt")
+            try:
+                remote = upload_backup(self.settings, path)
+                remote_pruned = prune_remote(self.settings)
+                remote["pruned"] = remote_pruned["deleted"]
+                if remote_pruned["errors"]:
+                    remote["prune_errors"] = remote_pruned["errors"]
+            except SteelheadError as exc:
+                raise SteelheadError(
+                    f"{exc}; 本地备份已保留在 {path}",
+                    code=exc.code,
+                    details={**exc.details, "local_backup": str(path)},
+                ) from exc
         return {
             "ok": True,
             "action": "backup",
             "backup": str(path),
             "encrypted": encrypt,
             "pruned": pruned,
+            "remote": remote,
             "message": f"已创建备份 {Path(path).name}",
         }
 

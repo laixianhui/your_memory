@@ -16,6 +16,7 @@ dependencies = [
   "jinja2>=3.1",
   "itsdangerous>=2.2",
   "python-multipart>=0.0.9",
+  "oss2>=2.19,<3",
 ]
 
 [project.optional-dependencies]

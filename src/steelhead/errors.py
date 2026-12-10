@@ -75,3 +75,11 @@ class TaskInvalid(SteelheadError):
 
 class PolicyProtected(SteelheadError):
     code = "POLICY_PROTECTED"
+
+
+class RemoteBackupConfig(SteelheadError):
+    code = "REMOTE_BACKUP_CONFIG"
+
+
+class RemoteBackupFailed(SteelheadError):
+    code = "REMOTE_BACKUP_FAILED"

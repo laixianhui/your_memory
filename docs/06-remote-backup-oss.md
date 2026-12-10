@@ -1,6 +1,7 @@
 # Steelhead OSS 远程备份设计
 
 - 状态：Draft v0.1
+- 实现状态：备份上传、连通性检查和远程清理已实现；恢复不在本文范围
 - 日期：2026-12-10
 - 分支：`docs/oss-backup-design`
 - 关联实现分支：`feat/oss-backup`（后续创建）
