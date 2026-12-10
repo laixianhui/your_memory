@@ -25,16 +25,18 @@ Endpoint: https://oss-cn-hangzhou.aliyuncs.com
 Prefix:   bk/
 ```
 
-### 1.1 连通性实测
+### 1.1 连通性与读写实测
 
-在编写本设计前已完成只读连通性测试：
+已完成只读连通性测试和临时对象读写测试：
 
 - Bucket `your-memory` 存在且可访问；
 - Region 为 `cn-hangzhou`；
 - 存储类型为 `IA`（低频访问）；
 - `bk/` 前缀可列出；
-- 当前 `bk/` 下只有一个零字节占位对象 `bk/`；
-- 未执行写入测试，写权限将在实现阶段用临时对象验证。
+- 59 字节探针对象已完成 `put → head → get → list → delete`，全部成功；
+- 1MB 随机文件完成上传、下载和 SHA-256 比对，内容一致；
+- 测试对象已删除，`bk/` 下目前只剩零字节占位对象 `bk/`；
+- 写权限验证通过，但真实备份上传仍需在实现阶段验收。
 
 测试使用的 AccessKey 位于本机 `Downloads/AccessKey.csv`，不复制到仓库，不写入配置，不输出到日志。建议后续使用仅限 `your-memory/bk/*` 的 RAM 子账号，并在配置完成后轮换当前密钥。
 
